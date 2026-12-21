@@ -1,0 +1,61 @@
+name: Build experimental v0.1.0
+on:
+  push:
+    branches: [build/v010-experimental]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows-x64, runner: windows-2022, triple: x86_64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1-${{ matrix.triple }}
+      TARGET: ${{ matrix.target }}
+      CARGO_HOME: 'D:\cargo'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+        with:
+          python-version: '3.11.9'
+      - run: rustup toolchain install 1.99.1-${{ matrix.triple }} --profile minimal
+      - run: cargo fetch --locked --target ${{ matrix.triple }}
+      - name: Build native launcher and reuse the exact portable adapter from v0.1.0
+        shell: python
+        run: |
+          import hashlib, io, os, pathlib, subprocess, tempfile, urllib.request, zipfile
+          from ci.candidate import stage_candidate
+          from ci.check import current_target
+          from release.host_check import inspect_archive
+          P = pathlib.Path
+          target = os.environ['TARGET']
+          assert current_target() == target
+          temp = P(os.environ['RUNNER_TEMP'])
+          with urllib.request.urlopen('https://github.com/teppyboy/pi-aot/releases/download/v0.1.0/pi-aot-linux-x64.zip', timeout=90) as f:
+              data = f.read()
+          assert hashlib.sha256(data).hexdigest() == '79b55d9ec6b52a739edfd611d8bafd7bdf63c47f04633766eea847a1789a7eb7'
+          adapter = temp / 'main.js'
+          adapter.write_bytes(zipfile.ZipFile(io.BytesIO(data)).read('adapter/main.js'))
+          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'toolchain'),(temp,'tmp'),(P.cwd(),'source')])
+          out = temp / 'candidate'
+          evidence = stage_candidate(target, output_root=out, adapter=adapter)
+          archive = out / 'checkout/dist' / ('pi-aot-'+target+'.zip')
+          digest = evidence['artifact']['sha256']
+          assert inspect_archive(archive, digest) == target
+          print(target, digest)
+        env:
+          PYTHONPATH: .
+          PYTHONUTF8: '1'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ runner.temp }}/candidate/checkout/dist/pi-aot-*.zip*
+          if-no-files-found: error
+          retention-days: 3

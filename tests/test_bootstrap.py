@@ -42,6 +42,52 @@ curl() {
                         self.assertNotEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, '')
 
+    @unittest.skipUnless(os.name == 'posix', 'requires sh')
+    def test_unix_shell_path(self):
+        script = (ROOT / 'install/get.sh').read_text()
+        mocks = '''
+uname() { case "$1" in -s) echo "$OS" ;; -m) echo x86_64 ;; esac; }
+curl() {
+    case "$4" in
+        */install/install.sh|*/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
+        *) : ;;
+    esac
+}
+sh() { return "$STATUS"; }
+'''
+        for shell, system, file in [('bash', 'Linux', '.bashrc'),
+                                    ('bash', 'Darwin', '.bash_profile'),
+                                    ('zsh', 'Darwin', '.zshrc'),
+                                    ('fish', 'Linux', '.config/fish/config.fish'),
+                                    ('sh', 'Linux', '.profile')]:
+            with self.subTest(shell=shell, system=system), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "space ' $(false)"
+                home.mkdir()
+                rc = home / file
+                if shell != 'fish':
+                    rc.write_text('# keep')
+                env = {'HOME': str(home), 'SHELL': '/bin/' + shell, 'OS': system,
+                       'PATH': os.environ['PATH']}
+                for status in (1, 0, 0):
+                    result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,
+                                            input=mocks + script, env=dict(env, STATUS=str(status)),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if status:
+                        self.assertEqual(rc.read_text() if rc.exists() else '',
+                                         '' if shell == 'fish' else '# keep')
+                    else:
+                        self.assertIn('new terminal', result.stdout)
+                body = rc.read_text()
+                self.assertEqual(body.count('# pi-aot'), 1)
+                if shell == 'fish':
+                    self.assertIn('fish_add_path "$HOME/.local/opt/pi-aot/bin"', body)
+                else:
+                    self.assertTrue(body.startswith('# keep\n'))
+                    path = subprocess.check_output(['sh', '-c', '. "$1"; . "$1"; printf %s "$PATH"',
+                                                    'sh', str(rc)], env=env, text=True)
+                    self.assertEqual(path, f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
+
     def test_release_scripts_and_checksum_pins(self):
         guide = (ROOT / 'README.md').read_text(encoding='utf-8')
         allowed = (ROOT / 'release/allowlist.txt').read_text().splitlines()

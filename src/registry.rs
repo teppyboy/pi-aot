@@ -20,14 +20,26 @@ struct StoredProfile {
 }
 
 pub fn state_root() -> Result<PathBuf> {
-    if let Some(home) = nonempty_env("PI_AOT_HOME") {
+    resolve_state_root(nonempty_env, cfg!(windows))
+}
+
+fn resolve_state_root(get: impl Fn(&str) -> Option<PathBuf>, windows: bool) -> Result<PathBuf> {
+    if let Some(home) = get("PI_AOT_HOME") {
         return Ok(home);
     }
-    if let Some(xdg) = nonempty_env("XDG_DATA_HOME") {
+    if let Some(xdg) = get("XDG_DATA_HOME") {
         return Ok(xdg.join("pi-aot"));
     }
-    if let Some(home) = nonempty_env("HOME") {
+    if let Some(home) = get("HOME") {
         return Ok(home.join(".local").join("share").join("pi-aot"));
+    }
+    if windows {
+        if let Some(local) = get("LOCALAPPDATA") {
+            return Ok(local.join("pi-aot"));
+        }
+        if let Some(profile) = get("USERPROFILE") {
+            return Ok(profile.join("AppData/Local/pi-aot"));
+        }
     }
     Err(Error::new(
         "registry",
@@ -248,6 +260,28 @@ fn sync_dir(_dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_state_without_home() {
+        let mut vars = std::collections::HashMap::new();
+        for (name, value, expected) in [
+            ("USERPROFILE", "profile", "profile/AppData/Local/pi-aot"),
+            ("LOCALAPPDATA", "local", "local/pi-aot"),
+            ("HOME", "home", "home/.local/share/pi-aot"),
+            ("XDG_DATA_HOME", "xdg", "xdg/pi-aot"),
+            ("PI_AOT_HOME", "custom", "custom"),
+        ] {
+            vars.insert(name, value);
+            let get = |key: &str| vars.get(key).map(std::path::PathBuf::from);
+            assert_eq!(
+                super::resolve_state_root(get, true).unwrap(),
+                std::path::Path::new(expected)
+            );
+            if matches!(name, "USERPROFILE" | "LOCALAPPDATA") {
+                assert!(super::resolve_state_root(get, false).is_err());
+            }
+        }
+    }
+
     use super::{profiles, register, remove, state_root};
     use crate::model::{Env, Upstream};
     use crate::profile::select;

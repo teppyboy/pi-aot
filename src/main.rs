@@ -8,6 +8,22 @@ fn main() -> ExitCode {
     let mut raw = std::env::args_os();
     let argv0 = raw.next().unwrap_or_else(|| OsString::from("pi-aot"));
     let args: Vec<OsString> = raw.collect();
+    let first = args.first().and_then(|arg| arg.to_str());
+    if args.is_empty() || matches!(first, Some("-h" | "--help" | "help")) {
+        println!(
+            "Pi AOT {}\n\nUsage:\n  pi-aot setup [--upstream <path>]\n  pi-aot run -- [Pi arguments]\n  pi-aot status | rebuild | rollback | update-bun\n  pi-aot shim install | uninstall\n  pi-aot uninstall",
+            env!("CARGO_PKG_VERSION")
+        );
+        return ExitCode::SUCCESS;
+    }
+    if let Some(option) = first.filter(|s| s.starts_with('-')) {
+        if matches!(option, "--version" | "-V") {
+            println!("pi-aot {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("pi-aot: unknown option {option:?}. See pi-aot --help or use pi-aot run -- for Pi options.");
+        return ExitCode::from(2);
+    }
     let env = match environment(argv0) {
         Ok(env) => env,
         Err(cause) => {

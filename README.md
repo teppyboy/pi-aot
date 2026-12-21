@@ -20,7 +20,9 @@ Windows x64 or ARM64: run this in PowerShell and press `Y` to accept the experim
 irm https://raw.githubusercontent.com/teppyboy/pi-aot/main/install/get.ps1 | iex
 ```
 
-These commands run a downloaded script. Review it first if you prefer: [Linux and macOS](install/get.sh) or [Windows](install/get.ps1). They install v0.1.0 under `~/.local/opt/pi-aot` or `%LOCALAPPDATA%\Programs\pi-aot`. Add the printed bin directory to PATH and continue to [setup](#profile-setup).
+The [Linux and macOS script](install/get.sh) adds `~/.local/opt/pi-aot/bin` to your shell profile. Open a new terminal before [setup](#profile-setup).
+
+The [Windows script](install/get.ps1) adds `%LOCALAPPDATA%\Programs\pi-aot\bin` to your user PATH and current PowerShell session. If v0.1.0 has no state directory configured, the script sets `PI_AOT_HOME` to `%LOCALAPPDATA%\pi-aot` for your account.
 
 <details>
 <summary>Install from local files</summary>

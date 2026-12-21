@@ -31,5 +31,6 @@ release/*.py
 release/targets.json
 release/allowlist.txt
 tests/*.py
+tests/startup.rs
 tests/fixtures/**
 !tests/fixtures/**/*.wasm

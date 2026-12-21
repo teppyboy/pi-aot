@@ -176,8 +176,8 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertTrue((dist / "npm").is_dir())
             for archive in (
                 zip_path,
-                dist / "npm" / "pi-aot-0.1.0.tgz",
-                dist / "npm" / "pi-aot-linux-x64-0.1.0.tgz",
+                dist / "npm" / "pi-aot-0.1.1.tgz",
+                dist / "npm" / "pi-aot-linux-x64-0.1.1.tgz",
             ):
                 sidecar = archive.with_name(archive.name + ".sha256")
                 self.assertTrue(sidecar.is_file(), f"missing checksum for {archive}")

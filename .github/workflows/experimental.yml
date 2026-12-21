@@ -1,22 +1,42 @@
-name: Build experimental v0.1.0
+name: Build standalone archives
 on:
   push:
-    branches: [build/v010-experimental]
+    branches: [build/v011]
 permissions:
   contents: read
 jobs:
+  adapter:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: '1.5.0'
+      - run: bun build adapter/main.ts --target=bun --outfile=main.js
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: adapter
+          path: main.js
+          retention-days: 3
   native:
+    needs: adapter
     strategy:
       fail-fast: false
       matrix:
         include:
+          - {target: linux-x64, runner: ubuntu-24.04, triple: x86_64-unknown-linux-gnu}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu}
+          - {target: darwin-x64, runner: macos-15-intel, triple: x86_64-apple-darwin}
+          - {target: darwin-arm64, runner: macos-15, triple: aarch64-apple-darwin}
+          - {target: windows-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc}
           - {target: windows-x64, runner: windows-2022, triple: x86_64-pc-windows-msvc}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.99.1-${{ matrix.triple }}
       TARGET: ${{ matrix.target }}
-      CARGO_HOME: 'D:\cargo'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,12 +45,18 @@ jobs:
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11.9'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: adapter
+          path: ${{ runner.temp }}/adapter
+      - if: runner.os == 'Windows'
+        run: '"CARGO_HOME=D:\cargo" >> $env:GITHUB_ENV'
       - run: rustup toolchain install 1.99.1-${{ matrix.triple }} --profile minimal
       - run: cargo fetch --locked --target ${{ matrix.triple }}
-      - name: Build native launcher and reuse the exact portable adapter from v0.1.0
+      - name: Package and smoke test
         shell: python
         run: |
-          import hashlib, io, os, pathlib, subprocess, tempfile, urllib.request, zipfile
+          import os, pathlib, subprocess
           from ci.candidate import stage_candidate
           from ci.check import current_target
           from release.host_check import inspect_archive
@@ -38,17 +64,22 @@ jobs:
           target = os.environ['TARGET']
           assert current_target() == target
           temp = P(os.environ['RUNNER_TEMP'])
-          with urllib.request.urlopen('https://github.com/teppyboy/pi-aot/releases/download/v0.1.0/pi-aot-linux-x64.zip', timeout=90) as f:
-              data = f.read()
-          assert hashlib.sha256(data).hexdigest() == '79b55d9ec6b52a739edfd611d8bafd7bdf63c47f04633766eea847a1789a7eb7'
-          adapter = temp / 'main.js'
-          adapter.write_bytes(zipfile.ZipFile(io.BytesIO(data)).read('adapter/main.js'))
-          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'toolchain'),(temp,'tmp'),(P.cwd(),'source')])
+          adapter = temp / 'adapter/main.js'
+          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'toolchain'),(temp,'temp'),(P.cwd(),'source')])
           out = temp / 'candidate'
           evidence = stage_candidate(target, output_root=out, adapter=adapter)
           archive = out / 'checkout/dist' / ('pi-aot-'+target+'.zip')
           digest = evidence['artifact']['sha256']
           assert inspect_archive(archive, digest) == target
+          exe = out / 'checkout/bin' / ('pi-aot.exe' if os.name == 'nt' else 'pi-aot')
+          env = os.environ.copy()
+          for key in ['HOME','XDG_DATA_HOME','PI_AOT_HOME']:
+              env.pop(key, None)
+          env.update(USERPROFILE=str(temp / 'profile'), LOCALAPPDATA=str(temp / 'local'))
+          for args in ([], ['--help'], ['--version'], ['--helop']):
+              result = subprocess.run([exe, *args], env=env, capture_output=True, text=True, timeout=15)
+              assert result.returncode == (2 if args == ['--helop'] else 0), result
+              assert ('--help' in result.stderr if args == ['--helop'] else '0.1.1' in result.stdout), result
           print(target, digest)
         env:
           PYTHONPATH: .

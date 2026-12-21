@@ -55,5 +55,40 @@ HASHES
         curl --proto '=https' -fsSL "$asset" -o "$tmp/${asset##*/}"
     done
     sh "$tmp/install/install.sh" --prefix "$prefix" --assets "$tmp" "$@"
+    setup_path
+}
+
+setup_path() {
+    shell=${SHELL:-sh}
+    entry='case ":${PATH-}:" in
+    *:"$HOME/.local/opt/pi-aot/bin":*) ;;
+    *) export PATH="$HOME/.local/opt/pi-aot/bin${PATH:+:$PATH}" ;;
+esac'
+    case ${shell##*/} in
+        bash)
+            rc=$HOME/.bashrc
+            if [ "$os" = darwin ]; then
+                rc=$HOME/.bash_profile
+                for profile in .bash_profile .bash_login .profile; do
+                    if [ -f "$HOME/$profile" ]; then rc=$HOME/$profile; break; fi
+                done
+            fi ;;
+        zsh) rc=${ZDOTDIR:-$HOME}/.zshrc ;;
+        fish)
+            rc=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish
+            entry='fish_add_path "$HOME/.local/opt/pi-aot/bin"' ;;
+        sh|dash) rc=$HOME/.profile ;;
+        *) printf 'Add %s/bin to PATH in your shell configuration.\n' "$prefix"; return ;;
+    esac
+    marker='# pi-aot PATH'
+    if [ -L "$rc" ] || { [ -e "$rc" ] && [ ! -f "$rc" ]; }; then
+        printf 'Skipped %s. Add %s/bin to PATH manually.\n' "$rc" "$prefix"
+        return
+    fi
+    mkdir -p "${rc%/*}"
+    if [ ! -f "$rc" ] || ! grep -Fqx "$marker" "$rc"; then
+        printf '\n%s\n%s\n' "$marker" "$entry" >> "$rc"
+    fi
+    printf 'PATH configured in %s. Open a new terminal to use pi-aot.\n' "$rc"
 }
 main "$@"

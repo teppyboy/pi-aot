@@ -145,6 +145,40 @@ def _unlock(lock):
 
 
 class WindowsContractTests(unittest.TestCase):
+    def test_bootstrap_path(self):
+        script = SCRIPT.with_name('get.ps1').read_text(encoding='utf-8')
+        update = script[script.index('Pi AOT installation failed.'):]
+        for token in ('[Microsoft.Win32.Registry]::CurrentUser', 'DoNotExpandEnvironmentNames',
+                      "GetValueKind('Path')", "SetValue('Path', $updated, $kind)",
+                      '$env:Path = Add-BinPath'):
+            self.assertIn(token, update)
+        self.assertIn('!$env:HOME -and !$env:XDG_DATA_HOME -and !$env:PI_AOT_HOME', update)
+        self.assertIn("Join-Path $env:LOCALAPPDATA 'pi-aot'", update)
+        self.assertIn("SetEnvironmentVariable('PI_AOT_HOME', $root, 'User')", update)
+        self.assertIn('$env:PI_AOT_HOME = $root', update)
+        self.assertNotIn('LocalMachine', script)
+        self.assertNotIn("SetEnvironmentVariable('Path'", script)
+
+    @unittest.skipUnless(WINDOWS_HOST, SKIP_WINDOWS)
+    def test_bootstrap_path_entries(self):
+        script = SCRIPT.with_name('get.ps1').read_text(encoding='utf-8')
+        helper = script[script.index('function Add-BinPath'):script.index('    $src =')]
+        checks = r'''
+$bin = 'C:\Local Apps\bin'
+$env:SYNTHETIC_ROOT = 'C:\Local Apps'
+foreach ($entry in 'c:/local apps/BIN/', '"C:\Local Apps\bin"', '%SYNTHETIC_ROOT%\bin') {
+    if ((Add-BinPath $entry $true) -cne $entry) { throw 'duplicate' }
+}
+foreach ($old in '', 'C:\tools', '%SYNTHETIC_ROOT%\other;') {
+    $expected = if ($old) { $old.TrimEnd(';') + ';' + $bin } else { $bin }
+    if ((Add-BinPath $old $true) -cne $expected) { throw 'append' }
+    if ((Add-BinPath $expected $false) -cne $expected) { throw 'repeat' }
+}
+'''
+        assert POWERSHELL is not None
+        subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command',
+                        "$ErrorActionPreference = 'Stop'\n" + helper + checks], check=True)
+
     def test_contract(self):
         self.assertTrue(SCRIPT.is_file(), f"missing installer: {SCRIPT}")
         text = SCRIPT.read_text(encoding="utf-8")

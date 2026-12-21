@@ -132,7 +132,7 @@ function current(root, generation, direct) {
     p.state_root === root && selected(p.upstream, global) && agent === p.agent_dir && p.id === digest("pi-aot-profile-v1", [install, agent]) &&
     root === join(global, "profiles", p.id) && enrolled(global, p) &&
     readFileSync(join(install, "current-version"), "utf8").trim() === p.upstream.version &&
-    s.adapter_version === "0.1.0-direct.1" && s.target.os === "linux" && s.target.arch === "x86_64" &&
+    s.adapter_version === "0.1.1-direct.1" && s.target.os === "linux" && s.target.arch === "x86_64" &&
     equal(json(join(root, "compiler.json")), s.compiler) && !present(join(state, "dirty")) &&
     (present(epoch) ? readFileSync(epoch, "utf8").trim() : "0") === String(s.install_epoch) &&
     allowed(root, c) && s.config_digest === config(agent) && s.watched_paths.some(w => w.path === join(agent, "settings.json")) &&

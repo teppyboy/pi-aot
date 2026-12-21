@@ -10,9 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu}
-          - {target: darwin-x64, runner: macos-15-intel, triple: x86_64-apple-darwin}
-          - {target: darwin-arm64, runner: macos-15, triple: aarch64-apple-darwin}
           - {target: windows-x64, runner: windows-2022, triple: x86_64-pc-windows-msvc}
           - {target: windows-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc}
     runs-on: ${{ matrix.runner }}
@@ -23,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: aa8755e86b4e4c12b77d84ff2a327be9f3e03755
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
@@ -46,7 +43,7 @@ jobs:
           assert hashlib.sha256(data).hexdigest() == '79b55d9ec6b52a739edfd611d8bafd7bdf63c47f04633766eea847a1789a7eb7'
           adapter = temp / 'main.js'
           adapter.write_bytes(zipfile.ZipFile(io.BytesIO(data)).read('adapter/main.js'))
-          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'home'),(temp,'tmp'),(P.cwd(),'source')])
+          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'toolchain'),(temp,'tmp'),(P.cwd(),'source')])
           out = temp / 'candidate'
           evidence = stage_candidate(target, output_root=out, adapter=adapter)
           archive = out / 'checkout/dist' / ('pi-aot-'+target+'.zip')

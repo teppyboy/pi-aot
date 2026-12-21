@@ -206,7 +206,9 @@ fn probe(path: &Path, old: Option<&WatchedPath>, force: bool) -> Result<Probe> {
         resolved.identity = Some(format!("link->{target:?}:{:?}", resolved.identity));
         metadata = Some(resolved);
     }
+    // Stable Windows metadata lacks file IDs. Rehash rather than trusting creation time alone.
     let changed = force
+        || (cfg!(windows) && kind != Kind::Missing)
         || old.is_none_or(|old| {
             old.metadata.as_ref().map(|m| m.size) != metadata.as_ref().map(|m| m.size)
                 || old.metadata.as_ref().and_then(|m| m.modified_ns)
@@ -246,12 +248,7 @@ fn identity(meta: &fs::Metadata) -> Option<String> {
 #[cfg(windows)]
 fn identity(meta: &fs::Metadata) -> Option<String> {
     use std::os::windows::fs::MetadataExt;
-    Some(format!(
-        "{}:{}:{}",
-        meta.volume_serial_number().unwrap_or(0),
-        meta.file_index().unwrap_or(0),
-        meta.creation_time().unwrap_or(0)
-    ))
+    Some(meta.creation_time().to_string())
 }
 
 #[cfg(not(any(unix, windows)))]

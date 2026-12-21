@@ -12,6 +12,8 @@ LICENSE
 src/**
 adapter/**
 ci/*.py
+install/get.sh
+install/get.ps1
 install/install.sh
 install/install.ps1
 npm/README.md

@@ -170,8 +170,14 @@ class QualifyContractTests(unittest.TestCase):
                 "windows-arm64",
             },
         )
-        for entry in data["targets"].values():
-            self.assertIs(entry["qualified"], False)
+        for target, entry in data["targets"].items():
+            if target != "linux-x64":
+                self.assertEqual(entry, {"qualified": False})
+                continue
+            self.assertIs(entry["qualified"], True)
+            self.assertEqual(entry["revision"], "16c891c48ada492878a496567a56f5931b5bb090")
+            self.assertEqual(entry["sha256"], "dffa7dfd89598905608d57a7da0fa4f4f3edfa1fe7270a46ebe2dffbe89c2953")
+            self.assertEqual(entry["recordSha256"], "f3dd65566dd6ec9289c2cd280c682304bda9669d590454864ec16f7e4cf665e7")
 
 
 if __name__ == "__main__":

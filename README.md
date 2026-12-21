@@ -1,8 +1,10 @@
 # Pi AOT
 
 Pi AOT aims to speed up an existing official Pi installation without modifying it.
-**No target is qualified yet.** The installers reject all targets in the current
-[release registry](release/targets.json).
+**Linux x64 only:** the [release registry](release/targets.json) pins one
+qualified standalone ZIP built from [16c891c](https://github.com/teppyboy/pi-aot/commit/16c891c48ada492878a496567a56f5931b5bb090).
+Qualification covers managed Pi 1.10.0, Node 24.14.0 and Bun Canary
+`1.5.1-canary.1+00feebc70`. It does not qualify other builds or compiler revisions.
 On Linux x64, the optional `pi` command can start the active AOT executable
 directly. A small startup check compiled into that executable runs before Pi.
 Rust manages generations, updates and fallback. A TypeScript build adapter
@@ -10,8 +12,7 @@ stages a disposable copy of Pi and prepares embedded global extensions. The offi
 package manager stay authoritative. Original pi-aot code is MIT licensed; see
 [LICENSE](LICENSE) and [docs/licensing.md](docs/licensing.md).
 
-This is a source preview, not a binary release. There are no verified speedup
-claims yet. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
+Qualification does not publish a binary release. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
 For architecture and scope, read the [design](docs/superpowers/specs/2026-12-21-pi-aot-design.md)
 and [implementation plan](docs/superpowers/plans/2026-12-21-pi-aot-v1.md).
 
@@ -178,8 +179,8 @@ copy personal profiles, sessions, binaries or local notes into releases. See
 
 ## Unsupported targets
 
-No target is qualified by this tree alone. The first release requires Linux x64
-with official managed Pi 1.10.0 in the readable managed Node layout. Linux
+The qualified Linux x64 ZIP requires official managed Pi 1.10.0 in the
+readable managed Node layout. Linux
 ARM64, macOS x64/ARM64 and Windows x64/ARM64 remain release goals pending real
 host qualification records; alternate libc, CPU variants, other Pi versions and
 opaque standalone Pi layouts are unsupported until separately qualified.

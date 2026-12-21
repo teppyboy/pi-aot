@@ -2,7 +2,10 @@
   "schema": 1,
   "targets": {
     "linux-x64": {
-      "qualified": false
+      "qualified": true,
+      "sha256": "dffa7dfd89598905608d57a7da0fa4f4f3edfa1fe7270a46ebe2dffbe89c2953",
+      "revision": "16c891c48ada492878a496567a56f5931b5bb090",
+      "recordSha256": "f3dd65566dd6ec9289c2cd280c682304bda9669d590454864ec16f7e4cf665e7"
     },
     "linux-arm64": {
       "qualified": false

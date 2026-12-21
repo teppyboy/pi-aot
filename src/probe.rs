@@ -445,17 +445,25 @@ fn capture_registration(
         "-e".into(),
         observer.into_os_string(),
     ];
-    let mut child = command(
+    let mut cmd = command(
         exe,
         &args,
         neutral,
         Stdio::piped(),
         Stdio::piped(),
         Stdio::piped(),
-    )
-    .env("PI_AOT_REGISTRATION_FILE", &report)
-    .spawn()
-    .map_err(|err| format!("{label} probe failed to start: {err}"))?;
+    );
+    // Cached candidates already live under generations; never re-enter the locked manager.
+    if label == "candidate" {
+        cmd.env(
+            "PI_AOT_RECONCILED_EXECUTABLE",
+            exe.canonicalize().map_err(|e| e.to_string())?,
+        );
+    }
+    let mut child = cmd
+        .env("PI_AOT_REGISTRATION_FILE", &report)
+        .spawn()
+        .map_err(|err| format!("{label} probe failed to start: {err}"))?;
     let mut stdin = child
         .stdin
         .take()

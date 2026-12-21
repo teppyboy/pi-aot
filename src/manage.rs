@@ -20,7 +20,15 @@ pub fn manage(cmd: Command, p: &Profile, sync: SyncFn) -> Result<Outcome> {
         Command::UpdateBun => update_bun(p, sync),
         Command::ShimInstall => {
             let root = registry::state_root()?;
+            let _guard = acquire(&install_state_root(p))?;
             shim::set_shim(&root, true)?;
+            if registry::enrolled(&root, p)? {
+                if let Ok(Some(generation)) = store::current(p) {
+                    shim::refresh_direct(p, &generation)?;
+                } else {
+                    shim::select_direct(&root, &[])?;
+                }
+            }
             Ok(Outcome::Exit(0))
         }
         Command::ShimUninstall => {
@@ -208,7 +216,11 @@ fn setup(p: &Profile, sync: SyncFn) -> Result<Outcome> {
         Decision::Pending => {
             eprintln!("pi-aot: validation pending; run `pi-aot rebuild` interactively");
         }
-        Decision::Active(_) | Decision::Approved(_) => clear_pending(p)?,
+        Decision::Active(generation) => {
+            shim::refresh_direct(p, &generation)?;
+            clear_pending(p)?;
+        }
+        Decision::Approved(_) => clear_pending(p)?,
         Decision::Official => {}
     }
     Ok(Outcome::Exit(0))
@@ -436,14 +448,17 @@ fn owned_profile_state(p: &Profile, global: &Path) -> Result<Option<PathBuf>> {
 
 fn uninstall(p: &Profile) -> Result<Outcome> {
     let _guard = acquire(&install_state_root(p))?;
-    if !registry::profiles()?
-        .iter()
-        .any(|registered| registered.id == p.id)
-    {
+    let mut remaining = registry::profiles()?;
+    if !remaining.iter().any(|registered| registered.id == p.id) {
         return Err(manage_err("refusing to remove an unregistered profile"));
     }
     let global = registry::state_root()?;
     let state = owned_profile_state(p, &global)?;
+    let _leases = state.as_deref().map(store::lock_for_removal).transpose()?;
+    remaining.retain(|registered| registered.id != p.id);
+    if !remaining.is_empty() {
+        shim::select_direct(&global, &remaining)?;
+    }
     let final_removal = registry::remove(p)?;
     if let Some(state) = state {
         fs::remove_dir_all(&state).map_err(|err| io_err(&state, err))?;

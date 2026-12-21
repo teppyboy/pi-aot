@@ -39,6 +39,13 @@ class CiContractTests(unittest.TestCase):
             self.assertEqual(check.check(ROOT), 0)
             self.assertNotIn("rustup", [call.args[0][0] for call in run.call_args_list])
 
+    def test_runner_compatibility(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        # Python 3.11.9 has no Ubuntu 26.04 build; macOS 14 retired.
+        self.assertIn("runs-on: ubuntu-24.04\n", text)
+        self.assertRegex(text, r"target: linux-x64\s+runner: ubuntu-24\.04\n")
+        self.assertRegex(text, r"target: darwin-arm64\s+runner: macos-15\n")
+
     def test_contract(self):
         check = ci_module()
         text = WORKFLOW.read_text(encoding="utf-8")

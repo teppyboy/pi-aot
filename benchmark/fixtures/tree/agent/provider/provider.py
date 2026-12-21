@@ -6,6 +6,13 @@ TOOLS = ["alpha_echo", "beta_time", "gamma_echo", "delta_inspect", "epsilon_chec
 COMMANDS = ["alpha:status", "beta:sync", "gamma:status", "delta:ping", "epsilon:check"]
 ENTRIES = ["npm-alpha", "git-beta", "local-gamma", "loose-delta", "loose-epsilon"]
 
+for metric in ('latency', 'memory', 'traffic', 'queue'):
+    for operation in ('min', 'max', 'mean', 'median', 'range'):
+        name = f'{metric}_{operation}'
+        ENTRIES.append(name)
+        TOOLS.append(name)
+        COMMANDS.append(name + ':report')
+
 for raw in sys.stdin:
     line = raw.strip()
     if not line:

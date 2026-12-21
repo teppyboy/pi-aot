@@ -10,7 +10,7 @@ export default function epsilon(pi: {
   if (path) {
     pi.on("session_start", () => {
       const tools = pi.getAllTools().map(tool => tool.name);
-      writeFileSync(path, JSON.stringify({ tools }), { flag: "wx" });
+      writeFileSync(path, JSON.stringify({ tools, pid: process.env.PI_AOT_BENCH_NATIVE ? process.pid : undefined }), { flag: "wx" });
     });
   }
   pi.registerTool({

@@ -770,6 +770,39 @@ pub fn lease(generation: &Generation) -> Result<File> {
     Ok(file)
 }
 
+/// Hold every generation exclusively until profile removal finishes.
+pub(crate) fn lock_for_removal(root: &Path) -> Result<Vec<File>> {
+    let dir = root.join(GENERATIONS_DIR);
+    let inspect = |err| store_err("inspect generations for uninstall", err);
+    match fs::symlink_metadata(&dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(inspect(err)),
+        Ok(meta) if !meta.is_dir() => {
+            return Err(Error::new("store", "invalid generations directory"))
+        }
+        _ => {}
+    }
+    let mut locks = Vec::new();
+    for entry in fs::read_dir(dir).map_err(inspect)? {
+        let entry = entry.map_err(inspect)?;
+        if !entry.file_type().map_err(inspect)?.is_dir()
+            || !is_lower_hex_64(&entry.file_name().to_string_lossy())
+        {
+            continue;
+        }
+        let path = manifest_path(&entry.path());
+        if !fs::symlink_metadata(&path).map_err(inspect)?.is_file() {
+            return Err(Error::new("store", "invalid generation manifest"));
+        }
+        let file = File::open(path).map_err(inspect)?;
+        fs2::FileExt::try_lock_exclusive(&file).map_err(|err| {
+            store_err("cannot uninstall; close active Pi sessions and retry", err)
+        })?;
+        locks.push(file);
+    }
+    Ok(locks)
+}
+
 fn prune_generations(root: &Path, keep: &BTreeSet<String>) {
     let generations = root.join(GENERATIONS_DIR);
     let entries = match fs::read_dir(&generations) {
@@ -916,6 +949,7 @@ pub fn publish(_g: &Guard, c: &Candidate, s: &Snapshot) -> Result<()> {
         previous,
     };
     write_record(&root, &record)?;
+    crate::shim::refresh_direct(p, &generation)?;
     let mut keep = BTreeSet::new();
     if let Some(id) = &record.current {
         keep.insert(id.clone());
@@ -1179,9 +1213,11 @@ mod tests {
             "native-c",
         );
         let held = super::lease(&gen_a).unwrap();
+        assert!(super::lock_for_removal(&p.state_root).is_err());
         publish(&guard, &c_c, &s_c).unwrap();
         assert!(gen_a.candidate.stage.exists());
         drop(held);
+        assert!(super::lock_for_removal(&p.state_root).is_ok());
         publish(&guard, &c_c, &s_c).unwrap();
         let gen_c = current(&p).unwrap().unwrap();
         assert_eq!(gen_c.candidate.keys.native, "native-c");

@@ -141,7 +141,7 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertNotIn(forbidden, lowered)
         self.assertRegex(text, r"(?m)^  synthetic:\s*$")
         self.assertRegex(text, r"(?m)^  real-host:\s*$")
-        self.assertIn("runs-on: ubuntu-latest", text)
+        self.assertIn("runs-on: ubuntu-24.04", text)
         pythons = re.findall(r"python3?\s+ci/candidate\.py\s+linux-x64", text)
         self.assertGreaterEqual(len(pythons), 1)
         self.assertIn(

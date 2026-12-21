@@ -97,7 +97,9 @@ test("assets", async () => {
     for (const name of ["image-resize-core.js", "exif-orientation.js", "photon.js"]) {
       expect(existsSync(join(staged, "src/utils", name))).toBe(true);
     }
-    expect(existsSync(join(staged, "dist/bun/cli.js"))).toBe(true);
+    expect(readFileSync(join(staged, "dist/bun/cli.js"), "utf8")).toStartWith(
+      'import "./PI_AOT_DIRECT_BOOTSTRAP_V1.js";',
+    );
     expect(existsSync(join(staged, "dist/core/extensions/loader.js"))).toBe(true);
     expect(readFileSync(join(staged, "out/photon_rs_bg.wasm"), "utf8")).toBe("wasm-bytes");
     expect(readFileSync(join(staged, "out/quickjs.wasm"), "utf8")).toBe("quickjs-bytes");
@@ -105,9 +107,9 @@ test("assets", async () => {
       "template.html",
       "template.css",
       "template.js",
-      "vendor/marked.js",
-      "vendor/highlight.js",
-      "vendor/dompurify.js",
+      "vendor/marked.min.js",
+      "vendor/marked-cjk-friendly.min.js",
+      "vendor/highlight.min.js",
     ]) {
       expect(existsSync(join(staged, "out/export-html", name))).toBe(true);
     }
@@ -126,8 +128,8 @@ test("assets", async () => {
       JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.10.0" }),
     );
 
-    unlinkSync(join(pkg, "dist/core/export-html/vendor/marked.js"));
-    await expect(stage(request(pkg, otherStage))).rejects.toThrow(/marked/);
+    unlinkSync(join(pkg, "dist/core/export-html/vendor/marked-cjk-friendly.min.js"));
+    await expect(stage(request(pkg, otherStage))).rejects.toThrow(/marked-cjk-friendly/);
     const linkTarget = join(root, "link-target");
     mkdirSync(linkTarget);
     const linkedStage = join(root, "stage-link");

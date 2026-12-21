@@ -27,6 +27,22 @@ probe consent. A declined or incomplete probe blocks activation. The runner
 provides an isolated child search path for Node and Pi only. It does not
 change the invoking shell or install a service.
 
+After setup the runner checks the active manifest's compiler, direct adapter
+version, bundle selection and executable checksum. It runs `pi-aot shim install`
+in each disposable AOT environment and launches `state/bin/pi` directly. The
+link must resolve to the prepared binary. The launcher fields identify the
+shared management tool, not a process included in the warm measurement.
+
+After readiness and PSS capture the sampler checks the registration writer PID
+against the spawned PID and hashes `/proc/<pid>/exe` after matching its inode.
+A bootstrap fallback marker or Rust launch record invalidates the sample, as
+does a mismatch between actual factory dispatch and the prepared bundle set.
+The pinned profile contains three package entries, two loose extensions and
+20 generated global metric extensions. Every variant must register all 25 tools
+and commands; embedded AOT must dispatch all 25 factories and core AOT none.
+Use fresh roots for both rounds. Five-entry results have different fixture and
+profile hashes and cannot qualify this corpus.
+
 Each round gets a fresh `native-` ID followed by 32 random lowercase hex
 digits. Successful rows add a `native` object to `benchmark.gate.FIELDS`:
 

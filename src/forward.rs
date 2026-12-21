@@ -1,43 +1,55 @@
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::ExitStatus;
 
 use crate::model::{Error, Outcome, Result};
 
-#[cfg(unix)]
 pub fn invoke(exe: &Path, args: &[OsString]) -> Result<Outcome> {
-    let signals = unix::SignalForwarding::install()?;
-    let mut child = spawn(exe, args)?;
-    unix::set_child(child.id());
-    let status = child.wait();
-    unix::clear_child();
-    drop(signals);
-    let status = status
-        .map_err(|err| Error::new("forward", format!("wait for {}: {err}", exe.display())))?;
-    outcome_from_status(status)
-        .ok_or_else(|| Error::new("forward", "child ended without an exit status"))
+    run(exe, args, false)
 }
 
-#[cfg(not(unix))]
-pub fn invoke(exe: &Path, args: &[OsString]) -> Result<Outcome> {
-    let mut child = spawn(exe, args)?;
-    let status = child
-        .wait()
+pub fn invoke_reconciled(exe: &Path, args: &[OsString]) -> Result<Outcome> {
+    run(exe, args, true)
+}
+
+fn run(exe: &Path, args: &[OsString], reconciled: bool) -> Result<Outcome> {
+    #[cfg(unix)]
+    let signals = unix::SignalForwarding::install()?;
+    let mut command = Command::new(exe);
+    const MARKER: &str = "PI_AOT_RECONCILED_EXECUTABLE";
+    if reconciled {
+        command.env(
+            MARKER,
+            exe.canonicalize()
+                .map_err(|e| Error::new("forward", e.to_string()))?,
+        );
+    } else {
+        command.env_remove(MARKER);
+    }
+    let mut child = command
+        .args(args)
+        .spawn()
+        .map_err(|err| Error::new("forward", format!("spawn {}: {err}", exe.display())))?;
+    #[cfg(unix)]
+    unix::set_child(child.id());
+    let status = child.wait();
+    #[cfg(unix)]
+    {
+        unix::clear_child();
+        drop(signals);
+    }
+    let status = status
         .map_err(|err| Error::new("forward", format!("wait for {}: {err}", exe.display())))?;
+    #[cfg(unix)]
+    return outcome_from_status(status)
+        .ok_or_else(|| Error::new("forward", "child ended without an exit status"));
+    #[cfg(not(unix))]
     status
         .code()
         .map(|code| Outcome::Exit(code as i32))
         .ok_or_else(|| Error::new("forward", "child ended without an exit status"))
-}
-
-fn spawn(exe: &Path, args: &[OsString]) -> Result<std::process::Child> {
-    Command::new(exe)
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|err| Error::new("forward", format!("spawn {}: {err}", exe.display())))
 }
 
 #[cfg(unix)]

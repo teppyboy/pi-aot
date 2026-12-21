@@ -119,7 +119,7 @@ fn dispatch_launch(env: &Env, args: &[OsString]) -> Result<Outcome> {
         record_launch(&generation, &PathBuf::from(path))?;
     }
     drop(guard);
-    let outcome = forward::invoke(&generation.candidate.executable, pi_args);
+    let outcome = forward::invoke_reconciled(&generation.candidate.executable, pi_args);
     drop(lease);
     outcome
 }
@@ -389,7 +389,7 @@ mod tests {
         executable(
             &generated,
             &format!(
-                "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done >> '{}'\nexit 0\n",
+                "#!/bin/sh\n[ \"$PI_AOT_RECONCILED_EXECUTABLE\" = \"$0\" ] || exit 99\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done >> '{}'\nexit 0\n",
                 generated_log.display()
             ),
         );

@@ -6,11 +6,180 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Error, Result};
+use crate::model::{Error, Generation, Profile, Result};
+
+const DIRECT: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+const OWNER: &str = ".pi-aot-link.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LinkOwner {
+    manager: PathBuf,
+    target: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+fn manager() -> Result<PathBuf> {
+    std::env::current_exe().map_err(|e| Error::new("shim", e.to_string()))
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let mut staged =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| io_error(path, e))?;
+    serde_json::to_writer(&mut staged, value).map_err(|e| Error::new("shim", e.to_string()))?;
+    staged.as_file().sync_all().map_err(|e| io_error(path, e))?;
+    staged.persist(path).map_err(|e| io_error(path, e.error))?;
+    Ok(())
+}
+
+fn link_owner(marker: &Path) -> Option<LinkOwner> {
+    if !fs::symlink_metadata(marker).ok()?.is_file() {
+        return None;
+    }
+    let owner: LinkOwner = serde_json::from_slice(&fs::read(marker).ok()?).ok()?;
+    (owner.manager == manager().ok()?).then_some(owner)
+}
+
+fn owned_link(file: &Path) -> Option<PathBuf> {
+    if !DIRECT {
+        return None;
+    }
+    let target = fs::read_link(file).ok()?;
+    let owner = link_owner(&file.with_file_name(OWNER))?;
+    (owner.target == target || owner.previous.as_ref() == Some(&target)).then_some(target)
+}
+
+fn eligible(adapter: &str, executable: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0; 20];
+    DIRECT
+        && adapter == crate::observe::ADAPTER_VERSION
+        && fs::File::open(executable)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok()
+        && header.starts_with(b"\x7fELF\x02\x01")
+        && header[18..] == [62, 0]
+}
+
+pub fn refresh_direct(p: &Profile, generation: &Generation) -> Result<()> {
+    let exe = manager()?;
+    let manager_path = exe
+        .to_str()
+        .ok_or_else(|| Error::new("shim", "non-UTF8 launcher path"))?;
+    write_json(
+        &p.state_root.join("direct.json"),
+        &serde_json::json!({"schema": 1, "current": generation.id, "manager": manager_path}),
+    )?;
+    if let Some(profiles) = p.state_root.parent().filter(|d| d.ends_with("profiles")) {
+        if let Some(root) = profiles.parent().filter(|_| DIRECT) {
+            retarget(
+                root,
+                eligible(
+                    &generation.candidate.snapshot.adapter_version,
+                    &generation.candidate.executable,
+                )
+                .then_some(&generation.candidate.executable),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn select_direct(root: &Path, profiles: &[Profile]) -> Result<()> {
+    if !DIRECT {
+        return Ok(());
+    }
+    for p in profiles {
+        if !crate::registry::enrolled(root, p)? {
+            continue;
+        }
+        let Ok(Some(g)) = crate::store::current(p) else {
+            continue;
+        };
+        let exe = &g.candidate.executable;
+        if !eligible(&g.candidate.snapshot.adapter_version, exe) {
+            continue;
+        }
+        // Do expensive generation verification outside the registry lock.
+        let _guard = crate::lock::acquire_registry(root)?;
+        if !crate::registry::enrolled(root, p)? {
+            continue;
+        }
+        let sidecar = fs::read(p.state_root.join("direct.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let manager = manager()?;
+        if sidecar.is_some_and(|s| {
+            s["schema"] == 1
+                && s["current"] == g.id
+                && s["manager"].as_str().map(Path::new) == Some(&manager)
+        }) {
+            return replace_owned(root, Some(exe));
+        }
+    }
+    retarget(root, None)
+}
+
+pub(crate) fn detach(root: &Path, p: &Profile) -> Result<()> {
+    let file = shim_file(&checked_bin(root)?);
+    if owned_link(&file).is_some_and(|target| target.starts_with(&p.state_root)) {
+        replace_owned(root, None)?;
+    }
+    Ok(())
+}
+
+fn retarget(root: &Path, target: Option<&Path>) -> Result<()> {
+    let _guard = crate::lock::acquire_registry(root)?;
+    replace_owned(root, target)
+}
+
+fn replace_owned(root: &Path, target: Option<&Path>) -> Result<()> {
+    let bin = checked_bin(root)?;
+    let file = shim_file(&bin);
+    let previous = owned_link(&file);
+    if previous.is_none()
+        && !(file.is_file()
+            && !file.is_symlink()
+            && is_owned(&fs::read(&file).map_err(|e| io_error(&file, e))?))
+    {
+        return Ok(());
+    }
+    if previous.as_deref() == target {
+        return Ok(());
+    }
+    let marker = bin.join(OWNER);
+    let temp = tempfile::tempdir_in(&bin).map_err(|e| io_error(&bin, e))?;
+    let staged = shim_file(temp.path());
+    if let Some(target) = target {
+        if previous.is_none()
+            && fs::symlink_metadata(&marker).is_ok()
+            && link_owner(&marker).is_none()
+        {
+            return Err(Error::new("shim", "foreign link ownership record"));
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &staged).map_err(|e| io_error(&file, e))?;
+        // Either link remains identifiable if interrupted between the two renames.
+        write_json(
+            &marker,
+            &LinkOwner {
+                manager: manager()?,
+                target: target.to_owned(),
+                previous,
+            },
+        )?;
+    } else {
+        deploy_shim(temp.path(), &staged)?;
+    }
+    fs::rename(staged, &file).map_err(|e| io_error(&file, e))?;
+    if target.is_none() {
+        fs::remove_file(&marker).map_err(|e| io_error(&marker, e))?;
+    }
+    Ok(())
+}
 
 pub const MARKER: &str = "pi-aot shim";
 fn shim_body() -> Result<String> {
-    let exe = std::env::current_exe().map_err(|e| Error::new("shim", e.to_string()))?;
+    let exe = manager()?;
     let path = exe
         .to_str()
         .ok_or_else(|| Error::new("shim", "non-UTF8 launcher path"))?;
@@ -29,7 +198,7 @@ fn shim_body() -> Result<String> {
     }
 }
 
-pub fn set_shim(root: &Path, enabled: bool) -> Result<()> {
+fn checked_bin(root: &Path) -> Result<PathBuf> {
     let bin = root.join("bin");
     for dir in [root, &bin] {
         match fs::symlink_metadata(dir) {
@@ -40,15 +209,28 @@ pub fn set_shim(root: &Path, enabled: bool) -> Result<()> {
             _ => {}
         }
     }
+    Ok(bin)
+}
+
+pub fn set_shim(root: &Path, enabled: bool) -> Result<()> {
+    let bin = checked_bin(root)?;
+    let _guard = crate::lock::acquire_registry(root)?;
     let file = shim_file(&bin);
     if enabled {
-        deploy_shim(&bin, &file)?;
+        if owned_link(&file).is_none() {
+            deploy_shim(&bin, &file)?;
+        }
         eprintln!(
             "Add {} to the front of your user PATH to enable the shim.",
             bin.display()
         );
         Ok(())
     } else {
+        if owned_link(&file).is_some() {
+            fs::remove_file(&file).map_err(|e| io_error(&file, e))?;
+            fs::remove_file(bin.join(OWNER)).map_err(|e| io_error(&bin, e))?;
+            return Ok(());
+        }
         remove_shim(&file)
     }
 }
@@ -168,6 +350,48 @@ mod tests {
 
     fn read(p: &PathBuf) -> Vec<u8> {
         fs::read(p).unwrap()
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn direct_eligibility() {
+        let dir = temp();
+        let exe = dir.path().join("pi");
+        let version = crate::observe::ADAPTER_VERSION;
+        fs::write(&exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert!(!eligible(version, &exe));
+        fs::write(&exe, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0\x3e\0").unwrap();
+        assert!(!eligible("old", &exe));
+        assert!(eligible(version, &exe));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn direct_link_lifecycle() {
+        use std::os::unix::fs::symlink;
+        let t = temp();
+        let root = t.path();
+        let pi = root.join("bin/pi");
+        let a = root.join("a");
+        let b = root.join("b");
+        retarget(root, Some(&a)).unwrap();
+        assert!(!pi.is_symlink());
+        set_shim(root, true).unwrap();
+        retarget(root, Some(&a)).unwrap();
+        assert_eq!(fs::read_link(&pi).unwrap(), a);
+        set_shim(root, true).unwrap();
+        retarget(root, Some(&b)).unwrap();
+        assert_eq!(fs::read_link(&pi).unwrap(), b);
+        retarget(root, None).unwrap();
+        assert!(fs::read_to_string(&pi).unwrap().contains(MARKER));
+        retarget(root, Some(&b)).unwrap();
+        set_shim(root, false).unwrap();
+        assert!(!pi.is_symlink());
+        symlink(&a, &pi).unwrap();
+        retarget(root, Some(&b)).unwrap();
+        assert!(set_shim(root, true).is_err());
+        set_shim(root, false).unwrap();
+        assert_eq!(fs::read_link(&pi).unwrap(), a);
     }
 
     #[test]

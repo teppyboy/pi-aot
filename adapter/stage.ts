@@ -7,9 +7,11 @@ import {
   realpathSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Request } from "./model";
+import bootstrap from "./direct.js.txt" with { type: "text" };
 
 const SUPPORTED_VERSION = "1.10.0";
 
@@ -181,7 +183,9 @@ export async function stage(req: Request): Promise<string> {
     join("dist", "core", "export-html", "template.html"),
     join("dist", "core", "export-html", "template.css"),
     join("dist", "core", "export-html", "template.js"),
-    ...["marked.js", "highlight.js", "dompurify.js"].map(name => join("dist", "core", "export-html", "vendor", name)),
+    ...["marked.min.js", "marked-cjk-friendly.min.js", "highlight.min.js"].map(name =>
+      join("dist", "core", "export-html", "vendor", name),
+    ),
   ];
   for (const relative of required) requireFile(join(packageRoot, relative), relative);
 
@@ -264,5 +268,10 @@ export async function stage(req: Request): Promise<string> {
     symlinkSync(nodeModules, link, "dir");
   }
 
+  const cli = join(stageDir, "dist", "bun", "cli.js");
+  const source = readFileSync(cli, "utf8").replace(/^#![^\n]*/, "");
+  writeFileSync(join(dirname(cli), "PI_AOT_DIRECT_BOOTSTRAP_V1.js"), bootstrap, { flag: "wx" });
+  // First ESM dependency runs before Pi's imports, preserving import.meta.main.
+  writeFileSync(cli, `import "./PI_AOT_DIRECT_BOOTSTRAP_V1.js";\n${source}`);
   return stageDir;
 }

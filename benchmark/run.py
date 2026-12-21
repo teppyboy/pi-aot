@@ -127,7 +127,9 @@ def _native_config(inputs: dict, root: Path, fixture_root: Path) -> dict:
             "--offline", "--model", "local/deterministic"]
     variants = {}
     for name in VARIANTS:
-        prefix = [inputs["node"], str(cli)] if name == "node" else [inputs["launcher"], "run", "--"]
+        prefix = [inputs["node"], str(cli)] if name == "node" else [
+            str(root / "variants" / name / "state/bin/pi")
+        ]
         variants[name] = {
             "command": prefix + args,
             "artifact": inputs["artifact"] if name != "node" else None,
@@ -143,7 +145,7 @@ def _native_config(inputs: dict, root: Path, fixture_root: Path) -> dict:
     }
 
 
-def _setup_native(config: dict, env: dict) -> Path:
+def _setup_native(config: dict, env: dict, embedded: list[str]) -> tuple[Path, str]:
     digest = hashlib.sha256(b"pi-aot-profile-v1")
     for path in (config["install"], env["PI_CODING_AGENT_DIR"]):
         part = os.fsencode(Path(path).resolve())
@@ -167,15 +169,34 @@ def _setup_native(config: dict, env: dict) -> Path:
             raise ValueError("no active native generation")
         directory = profile / "generations" / current
         manifest = json.loads((directory / ".pi-aot-generation.json").read_bytes())
-        candidate = manifest["generation"]["candidate"]
+        generation = manifest["generation"]
+        if generation["id"] != current:
+            raise ValueError("wrong generation id")
+        candidate = generation["candidate"]
+        snapshot = candidate["snapshot"]
+        adapter = snapshot["adapter_version"]
+        if adapter != config["adapter"] + "-direct.1":
+            raise ValueError("unexpected direct adapter version")
+        bundled = [str(Path(entry["source"]).resolve(strict=True))
+                   for entry in snapshot["entries"] if entry["bundle"] is not None]
+        if sorted(bundled) != sorted(embedded):
+            raise ValueError("wrong active bundle selection")
         if candidate["snapshot"]["compiler"] != compiler:
             raise ValueError("active compiler differs from verified input")
         binary = Path(candidate["executable"]).resolve(strict=True)
+        key = binary.relative_to(directory.resolve()).as_posix()
+        if _sha256_file(binary) != generation["checksums"][key]:
+            raise ValueError("wrong active executable checksum")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(f"invalid active native generation: {exc}") from exc
-    if not binary.is_relative_to(directory.resolve()):
-        raise RuntimeError("executable outside active generation")
-    return binary
+    subprocess.run(
+        [config["launcher"], "shim", "install"], cwd=env["PI_AOT_BENCH_WORK"],
+        env=env, check=True, timeout=60,
+    )
+    shim = Path(env["PI_AOT_HOME"]) / "bin/pi"
+    if not shim.is_symlink() or shim.resolve(strict=True) != binary:
+        raise RuntimeError("managed pi does not link to active executable")
+    return binary, adapter
 
 
 def build_variants(
@@ -205,6 +226,7 @@ def build_variants(
         registration = json.loads((fixture_root / "registration.json").read_bytes())
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"cannot read fixture registration: {exc}") from None
+    adapter = config["adapter"]
     common_launcher = config["launcher"]
     common_compiler = config["compiler"]
 
@@ -236,7 +258,7 @@ def build_variants(
         launcher = spec.get("launcher", common_launcher)
         if variant == "node":
             launcher = spec.get("launcher", command[0])
-        elif launcher != common_launcher or command[0] != common_launcher:
+        elif launcher != common_launcher or (native is None and command[0] != common_launcher):
             raise RuntimeError(
                 "core-aot and embedded-aot must use the same launcher"
             )
@@ -322,7 +344,10 @@ def build_variants(
         if binary is not None and (not isinstance(binary, str) or not binary):
             raise RuntimeError(f"{variant} binary must be a non-empty string or null")
         if native is not None and variant != "node":
-            binary = str(_setup_native(config, full_env))
+            executable, adapter = _setup_native(
+                config, full_env, global_entries if variant == "embedded-aot" else []
+            )
+            binary = str(executable)
         explicit_artifact = spec.get("artifact")
         if variant == "embedded-aot":
             if explicit_artifact is not None and explicit_artifact != artifact:
@@ -366,6 +391,9 @@ def build_variants(
                 **{key: config[key] for key in ("nodeSha256", "launcherSha256", "compilerSha256")},
                 "executableSha256": _sha256_file(Path(binary)),
             }
+    if native is not None:
+        for spec in result.values():
+            spec["adapter"] = adapter
     return result
 
 
@@ -505,7 +533,8 @@ def _measure_launch(
     try:
         row = sample(variant, PHASE, sample_root)
         if variant != "node" and row["error"] is None:
-            selected = json.loads((sample_root / "launch.json").read_bytes())["artifact"]
+            selected = (row["native"]["executableSha256"] if "native" in spec else
+                        json.loads((sample_root / "launch.json").read_bytes())["artifact"])
             if spec.setdefault("selectedArtifact", selected) != selected:
                 raise ValueError("selected executable changed within prepared variant")
     except Exception as exc:

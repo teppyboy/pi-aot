@@ -21,9 +21,11 @@ from support import PI_VERSION, sandbox
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LAUNCHER = ROOT / "target" / "release" / "pi-aot"
 BLOCKED_EXIT = 77
-VERIFIED_BUN_REVISION = "1.5.1-canary.1+bf1961009"
+# oven-sh/bun Canary asset 914602274, bun-linux-x64.zip SHA-256:
+# 3ea1cc1a9c48cbca1d39f6b900af1b33b26e7f8a22c182173ff1865f7a54a0e6
+VERIFIED_BUN_REVISION = "1.5.1-canary.1+00feebc70"
 VERIFIED_BUN_DIGESTS = frozenset(
-    {"9c9144b338fb9bc887d8bc3efc38eaf4aedd1e0c06ad7d8ce080d70353f6cee6"}
+    {"2d4618b9ed19301e189047a034bba06ae5579718b3356dab0f199d6150da0a87"}
 )
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PARITY_FIELDS = (
@@ -219,9 +221,7 @@ ISOLATE = ["/usr/bin/unshare", "--user", "--map-current-user", "--net", "--"]
 
 def _acceptance_env(s, **extra):
     env = s.env(agent="a", **extra)
-    env.pop("PATH", None)
-    if "PATH" in os.environ:
-        env["PATH"] = os.environ["PATH"]
+    env["PATH"] = os.pathsep.join((str(s.wrapper.parent), os.environ.get("PATH", os.defpath)))
     env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(s.root / "no-bus")
     env["XDG_RUNTIME_DIR"] = str(s.root / "no-runtime")
     env["PI_OFFLINE"] = "1"
@@ -697,7 +697,7 @@ def _copy_file(source, target, executable=False):
 
 def _prepare_acceptance_fixtures(s):
     agent = s.agent("a")
-    _write(agent / "settings.json", '{"model": "fixture/local-a", "extensions": ["-disabled-sentinel.ts"]}\n')
+    _write(agent / "settings.json", '{"model": "fixture/local-a", "extensions": ["-extensions/disabled-sentinel.ts"]}\n')
     extensions = agent / "extensions"
     _write(extensions / "workers-probe.js", WORKER_PROBE_EXTENSION)
     _write(extensions / "disabled-sentinel.ts", SENTINEL_EXTENSION.format(name="disabled"))
@@ -810,7 +810,7 @@ def _rpc_capture(command, env, cwd, timeout=90, payload=None):
         proc.communicate(timeout=5)
         raise AcceptanceFailure("worker RPC timed out") from None
     if proc.returncode != 0:
-        raise AcceptanceFailure(f"worker RPC exited {proc.returncode}")
+        raise AcceptanceFailure(f"worker RPC exited {proc.returncode}: {err[:800]}")
     replies = []
     for line in out.splitlines():
         line = line.strip()
@@ -1035,13 +1035,14 @@ def run_native_acceptance(prereq, run=subprocess.run):
                 "streaming parity",
                 "tool response parity",
                 "isolated network namespace and local provider log",
-                "project override, disabled and -e entries",
+                "untrusted project override excluded, disabled and -e entries",
                 "assets, default exports and SDK identity",
             ],
             "runtime": {
                 "official": official.get("runtime", {}).get("engine"),
                 "candidate": candidate.get("runtime", {}).get("engine"),
             },
+            "compiler": {"revision": VERIFIED_BUN_REVISION, "sha256": prereq.bun_digest},
             "workerSourceDigests": {
                 "imageResize": candidate["workers"]["imageResize"].get("digest"),
                 "codemode": candidate["workers"]["codemode"].get("digest"),
@@ -1106,7 +1107,8 @@ class WorkerParityTests(unittest.TestCase):
     def test_acceptance_env_preserves_path_without_credentials(self):
         with sandbox() as s, mock.patch.dict(os.environ, {"TEST_CREDENTIAL": "secret"}):
             env = _acceptance_env(s)
-            self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+            self.assertEqual(shutil.which("pi", path=env["PATH"]), str(s.wrapper))
+            self.assertEqual(env["PATH"].split(os.pathsep, 1)[1], os.environ["PATH"])
             self.assertNotIn("TEST_CREDENTIAL", env)
             self.assertEqual(env["HOME"], str(s.home))
 

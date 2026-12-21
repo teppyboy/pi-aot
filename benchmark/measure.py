@@ -350,10 +350,25 @@ def _sample_pss(pid: int) -> tuple[int | None, int | None]:
     return main, total
 
 
-def _observe_registration(stdin, lines, deadline, env, expected, embedded):
+def _native_digest(pid, writer, binary, env):
+    for key in ("PI_AOT_BENCH_FALLBACK_FILE", "PI_AOT_BENCH_LAUNCH_FILE"):
+        if key in env and os.path.lexists(env[key]):
+            raise ValueError("native launch used manager fallback")
+    exe = Path(f"/proc/{pid}/exe")
+    if writer != pid or not exe.samefile(binary):
+        raise ValueError("registration did not come from the prepared root process")
+    with exe.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _observe_registration(stdin, lines, deadline, env, expected, embedded, pid, native_binary):
     launch = {"embedded": []}
     loaded = []
-    if "PI_AOT_BENCH_LAUNCH_FILE" in env:
+    registration = json.loads(Path(env["PI_AOT_BENCH_REGISTRATION_FILE"]).read_bytes())
+    if native_binary is not None:
+        launch = {"artifact": _native_digest(pid, registration["pid"], native_binary, env),
+                  "embedded": embedded}
+    elif "PI_AOT_BENCH_LAUNCH_FILE" in env:
         launch = json.loads(Path(env["PI_AOT_BENCH_LAUNCH_FILE"]).read_bytes())
         if (not isinstance(launch, dict) or launch.get("mode") != "aot"
                 or not isinstance(launch.get("artifact"), str)
@@ -361,6 +376,7 @@ def _observe_registration(stdin, lines, deadline, env, expected, embedded):
                 or not isinstance(launch.get("embedded"), list)
                 or sorted(launch["embedded"]) != sorted(embedded)):
             raise ValueError("wrong accelerated launch selection")
+    if "PI_AOT_BENCH_DISPATCH_FILE" in env:
         dispatch = Path(env["PI_AOT_BENCH_DISPATCH_FILE"])
         try:
             loaded = [json.loads(line) for line in dispatch.read_text().splitlines()]
@@ -368,7 +384,7 @@ def _observe_registration(stdin, lines, deadline, env, expected, embedded):
             loaded = []
         if sorted(loaded) != sorted(embedded):
             raise ValueError("wrong embedded factory dispatch")
-    tools = json.loads(Path(env["PI_AOT_BENCH_REGISTRATION_FILE"]).read_bytes())["tools"]
+    tools = registration["tools"]
     stdin.write(b'{"id":"measure-commands","type":"get_commands"}\n')
     stdin.flush()
     while time.monotonic() < deadline:
@@ -411,6 +427,7 @@ def _run_launch(
     pss_delay: float,
     registration: dict | None,
     embedded: list[str] | None,
+    native_binary: str | None,
 ) -> dict:
     result: dict[str, Any] = {
         "rpcMs": None,
@@ -505,7 +522,7 @@ def _run_launch(
             if registration is not None and result["error"] is None:
                 try:
                     result["registrationHash"], result["observed"], result["selected"] = _observe_registration(
-                        stdin, lines, deadline, env, registration, embedded
+                        stdin, lines, deadline, env, registration, embedded, proc.pid, native_binary
                     )
                 except (OSError, ValueError, TypeError, KeyError) as exc:
                     result["error"] = f"launch or registration evidence failed: {exc}"
@@ -656,6 +673,16 @@ def sample(variant: str, phase: str, root: Path) -> dict:
             if not isinstance(spec["registration"], dict):
                 raise ValueError("missing expected registrations")
             files = {"PI_AOT_BENCH_REGISTRATION_FILE": "registration.json"}
+            if spec["native"] is not None:
+                spec["env"]["PI_AOT_BENCH_NATIVE"] = "1"
+                if not spec["binary"]:
+                    raise ValueError("missing prepared executable")
+                if variant != "node":
+                    files["PI_AOT_BENCH_FALLBACK_FILE"] = "fallback"
+                    shim = Path(spec["env"]["PI_AOT_HOME"]) / "bin/pi"
+                    if (spec["command"][0] != str(shim) or not shim.is_symlink()
+                            or shim.resolve(strict=True) != Path(spec["binary"])):
+                        raise ValueError("wrong managed pi link")
             if variant != "node":
                 entries = spec["embedded"]
                 if not isinstance(entries, list) or bool(entries) != (variant == "embedded-aot"):
@@ -676,6 +703,7 @@ def sample(variant: str, phase: str, root: Path) -> dict:
             pss_delay,
             spec["registration"],
             spec["embedded"],
+            spec["binary"] if spec["native"] is not None else None,
         )
         if "registrationHash" in launch:
             spec["metadata"]["registrationHash"] = launch["registrationHash"]
@@ -717,7 +745,7 @@ def sample(variant: str, phase: str, root: Path) -> dict:
         if launch is None or "observed" not in launch:
             raise ValueError("missing native launch observations")
         identity = spec["native"]
-        selected = identity["nodeSha256"] if variant == "node" else launch["selected"]
+        selected = launch["selected"]
         if selected != identity["executableSha256"]:
             raise ValueError("launcher did not select the prepared executable")
         row["native"] = {**identity, **launch["observed"]}

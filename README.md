@@ -3,10 +3,10 @@
 Pi AOT aims to speed up an existing official Pi installation without modifying it.
 **No target is qualified yet.** The installers reject all targets in the current
 [release registry](release/targets.json).
-A Rust launcher owns official passthrough, per-profile generations and user
-integration. A TypeScript adapter, executed only during builds and validation
-by official Bun Canary, stages a disposable copy of Pi and prepares embedded
-global extensions. The official Pi CLI, settings, extensions, sessions and
+On Linux x64, the optional `pi` command can start the active AOT executable
+directly. A small startup check compiled into that executable runs before Pi.
+Rust manages generations, updates and fallback. A TypeScript build adapter
+stages a disposable copy of Pi and prepares embedded global extensions. The official Pi CLI, settings, extensions, sessions and
 package manager stay authoritative. Original pi-aot code is MIT licensed; see
 [LICENSE](LICENSE) and [docs/licensing.md](docs/licensing.md).
 
@@ -55,6 +55,14 @@ If you want `pi` to use the accelerator, run `pi-aot shim install` and put the
 shim directory it prints first on PATH. Neither command edits shell profiles or
 the system PATH. The shim refuses to replace a foreign command and leaves the
 official Pi executable in place.
+
+With a validated direct-capable generation on Linux x64, the shim is a symlink.
+For an unchanged profile, `pi` runs without a Rust parent process. Changes to
+watched inputs, a different profile or a package command can send control to
+`pi-aot` before Pi starts. `pi-aot run -- <args>` explicitly uses the manager.
+Other platforms retain the managed launch path. If the operating system cannot
+start the binary, its startup check cannot run either. Use official Pi directly
+and run `pi-aot rebuild` to repair the generation.
 
 ## Profile setup
 
@@ -200,8 +208,8 @@ workers, updates, locking, rollback and uninstall before a target claims
 acceleration. Performance is a gate for every advertised accelerated target: in
 each of two independent rounds on the same documented public extension-heavy
 fixture, at least ten interleaved randomized measured launches per variant
-after warmups, matching Pi, profile, tools, commands, Bun revision and launcher
-path, median launch-to-RPC `get_state` including launcher freshness checks must
+after warmups, matching Pi, profile, tools, commands, Bun revision and startup
+mechanism, median launch-to-RPC `get_state` including freshness checks must
 be strictly lower than both official Node and core-only Bun AOT. Retain
 outliers; failures or registration parity mismatches invalidate the claim.
 Report build time and launcher overhead separately, and publish both rounds

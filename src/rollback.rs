@@ -409,6 +409,7 @@ pub fn rollback(g: &Guard, p: &Profile, s: &Snapshot) -> Result<Decision> {
             )?;
             hold.interrupted = false;
             write_hold(&root, &hold)?;
+            crate::shim::refresh_direct(p, &previous)?;
             Ok(Decision::Active(Box::new(previous)))
         }
         None => {

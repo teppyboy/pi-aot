@@ -316,6 +316,35 @@ fn canonical_file(stage: &Path, path: &Path, label: &str) -> Result<PathBuf> {
 /// invocation, all inside the stage.
 fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
     reply.validate()?;
+    if let Some(failure) = reply.failures.iter().find(|f| f.entry_id.is_none()) {
+        // Adapter exceptions may contain private paths or arbitrary source text.
+        let phase = match failure.phase.as_str() {
+            "stage" | "patch" => failure.phase.as_str(),
+            _ => "compile",
+        };
+        let reason = failure.reason.replace('\\', "/");
+        let safe = match reason.strip_prefix("unsupported Pi 1.10.0 layout: missing ") {
+            Some(
+                "dist/bun/cli.js"
+                | "dist/extensions/codemode/worker.js"
+                | "dist/utils/image-resize-worker.js"
+                | "dist/utils/image-resize-core.js"
+                | "dist/utils/exif-orientation.js"
+                | "dist/utils/photon.js"
+                | "dist/core/export-html/template.html"
+                | "dist/core/export-html/template.css"
+                | "dist/core/export-html/template.js"
+                | "dist/core/export-html/vendor/marked.js"
+                | "dist/core/export-html/vendor/marked.min.js"
+                | "dist/core/export-html/vendor/marked-cjk-friendly.min.js"
+                | "dist/core/export-html/vendor/highlight.min.js",
+            ) => reason.as_str(),
+            _ if reason.starts_with("pi-aot patch:") => "incompatible Pi extension loader",
+            _ if reason.starts_with("pi-aot resource loader:") => "incompatible Pi resource loader",
+            _ => "adapter failure (details withheld)",
+        };
+        return Err(Error::new(phase, safe));
+    }
     let cli = reply
         .cli
         .as_ref()
@@ -540,6 +569,42 @@ exit 0
         format!(
             "{{\"schema\":1,\"entries\":[],\"watchPaths\":[],\"cli\":{cli},\"workers\":{workers},\"assets\":[],\"failures\":[]}}"
         )
+    }
+
+    #[test]
+    fn global_failure_precedes_missing_cli_without_disclosing_adapter_text() {
+        let stage = tempdir().unwrap();
+        let missing =
+            "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.js";
+        for (phase, reason, expected_phase, expected_reason) in [
+            ("stage", missing, "stage", missing),
+            (
+                "stage",
+                "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.min.js",
+                "stage",
+                "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.min.js",
+            ),
+            (
+                "patch",
+                "/private/token\nsecret",
+                "patch",
+                "adapter failure (details withheld)",
+            ),
+            (
+                "secret",
+                "secret",
+                "compile",
+                "adapter failure (details withheld)",
+            ),
+        ] {
+            let mut value: serde_json::Value =
+                serde_json::from_str(&reply(stage.path(), false)).unwrap();
+            value["failures"] =
+                serde_json::json!([{ "entryId": null, "phase": phase, "reason": reason }]);
+            let reply = decode_reply(&serde_json::to_vec(&value).unwrap()).unwrap();
+            let err = verify_entrypoints(stage.path(), &reply).unwrap_err();
+            assert_eq!(err, Error::new(expected_phase, expected_reason));
+        }
     }
 
     fn calls(log: &Path) -> Vec<Call> {

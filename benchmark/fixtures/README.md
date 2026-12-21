@@ -9,6 +9,11 @@ real Pi installation, network sources, credentials, sessions or private paths.
 `benchmark/fixture.py` exposes `materialize(root: Path) -> str`. It copies
 `tree/` and the pinned metadata files into an empty root and returns the
 SHA-256 content digest of every relative path and file byte in sorted order.
+Before hashing, it generates twenty global TypeScript entries and adds their
+settings, manifest and MIT provenance records. Each imports the shared report
+helper and one of four synthetic JSON series (61 samples each). Five operations
+per series compute minimum, maximum, mean, median or range at registration.
+The checked-in registration snapshot covers all 25 entries independently.
 Relative package paths keep the digest identical across fresh roots.
 
 ## Pinned files

@@ -58,6 +58,11 @@ The original benchmark fixtures use the MIT license in `benchmark/fixtures/LICEN
 | `benchmark/fixtures/tree/agent/packages/npm-alpha/prompts/review.md` | original | MIT | Synthetic corpus, see `benchmark/fixtures/provenance.json`. |
 | `benchmark/fixtures/tree/agent/packages/npm-alpha/themes/alpha.json` | original | MIT | Synthetic corpus, see `benchmark/fixtures/provenance.json`. |
 | `benchmark/fixtures/tree/agent/provider/provider.py` | original | MIT | Synthetic corpus, see `benchmark/fixtures/provenance.json`. |
+| `benchmark/fixtures/tree/agent/metrics/latency.json` | original | MIT | Synthetic metric data authored for the pi-aot extension corpus. |
+| `benchmark/fixtures/tree/agent/metrics/memory.json` | original | MIT | Synthetic metric data authored for the pi-aot extension corpus. |
+| `benchmark/fixtures/tree/agent/metrics/queue.json` | original | MIT | Synthetic metric data authored for the pi-aot extension corpus. |
+| `benchmark/fixtures/tree/agent/metrics/report.ts` | original | MIT | Synthetic report helper authored for the pi-aot extension corpus. |
+| `benchmark/fixtures/tree/agent/metrics/traffic.json` | original | MIT | Synthetic metric data authored for the pi-aot extension corpus. |
 | `benchmark/fixtures/tree/agent/models.json` | original | MIT | Synthetic loopback model for prompt-free RPC startup. |
 | `benchmark/fixtures/tree/agent/settings.json` | original | MIT | Synthetic corpus, see `benchmark/fixtures/provenance.json`. |
 | `tests/fixtures/bun/bun` | original | MIT | Synthetic fake Bun CLI authored for pi-aot tests. |
@@ -74,9 +79,9 @@ The original benchmark fixtures use the MIT license in `benchmark/fixtures/LICEN
 | `tests/fixtures/export-html/template.css` | original | MIT | Synthetic export template fixture authored for pi-aot tests. |
 | `tests/fixtures/export-html/template.html` | original | MIT | Synthetic export template fixture authored for pi-aot tests. |
 | `tests/fixtures/export-html/template.js` | original | MIT | Synthetic export template fixture authored for pi-aot tests. |
-| `tests/fixtures/export-html/vendor/dompurify.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
-| `tests/fixtures/export-html/vendor/highlight.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
-| `tests/fixtures/export-html/vendor/marked.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
+| `tests/fixtures/export-html/vendor/highlight.min.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
+| `tests/fixtures/export-html/vendor/marked-cjk-friendly.min.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
+| `tests/fixtures/export-html/vendor/marked.min.js` | original | MIT | Synthetic vendor placeholder authored for pi-aot tests. |
 | `tests/fixtures/extensions/cli-sentinel.ts` | original | MIT | Synthetic sentinel extension authored for pi-aot tests. |
 | `tests/fixtures/extensions/global-sentinel.ts` | original | MIT | Synthetic sentinel extension authored for pi-aot tests. |
 | `tests/fixtures/extensions/project-sentinel.ts` | original | MIT | Synthetic sentinel extension authored for pi-aot tests. |

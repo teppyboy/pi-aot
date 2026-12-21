@@ -367,6 +367,8 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
                 &embedded(&c.snapshot, &exclusions(p, &c.snapshot, &c.keys)?),
             ) == c.keys
         {
+            // Repair an interrupted activation or a relocated manager before handing off.
+            crate::shim::refresh_direct(p, current)?;
             return Ok(Decision::Active(Box::new(current.clone())));
         }
     }

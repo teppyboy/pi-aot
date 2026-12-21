@@ -747,7 +747,10 @@ fn canonical_or_normalized(path: &Path) -> PathBuf {
 fn is_shim_path(path: &Path, env: &Env) -> bool {
     let shim = canonical_or_normalized(&env.state_root.join("bin"));
     let candidate = canonical_or_normalized(path);
-    candidate == shim || candidate.starts_with(&shim)
+    // Canonicalizing a direct shim (or an alias to it) lands in a generation.
+    lexical_normalize(path).starts_with(lexical_normalize(&env.state_root.join("bin")))
+        || candidate.starts_with(&shim)
+        || candidate.starts_with(canonical_or_normalized(&env.state_root.join("profiles")))
 }
 
 fn io_error(path: &Path, err: io::Error) -> Error {
@@ -945,7 +948,10 @@ mod tests {
         let root = tmp.path();
         let state = root.join("state");
         let shim = state.join("bin/pi");
-        write(&shim, b"shim");
+        let generation = state.join("profiles/p/generations/g/pi");
+        write(&generation, b"shim");
+        fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        symlink(&generation, &shim).unwrap();
         let bin = root.join("alias-bin");
         fs::create_dir(&bin).unwrap();
         let alias = bin.join("pi");

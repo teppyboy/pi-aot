@@ -29,7 +29,7 @@ use crate::model::{
 use crate::profile::install_state_root;
 
 /// Revision of the adapter contract this observer was built against.
-pub const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ADAPTER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-direct.1");
 
 const COMPILER_FILE: &str = "compiler.json";
 const EPOCH_FILE: &str = "epoch";
@@ -65,6 +65,7 @@ pub enum Change {
     Profile,
     Epoch { recorded: u64, current: u64 },
     Compiler,
+    Adapter,
     Settings,
     Pi,
     Removed(PathBuf),
@@ -80,6 +81,7 @@ impl Change {
             Change::Profile
                 | Change::Settings
                 | Change::Compiler
+                | Change::Adapter
                 | Change::Pi
                 | Change::Removed(_)
                 | Change::Membership(_)
@@ -477,6 +479,9 @@ pub fn observe(p: &Profile, old: Option<&Snapshot>, force: bool) -> Result<Snaps
 /// Reads the epoch without locking and never runs adapter discovery itself.
 pub fn check(p: &Profile, s: &Snapshot) -> Result<Check> {
     let mut changes = Vec::new();
+    if s.adapter_version != ADAPTER_VERSION {
+        changes.push(Change::Adapter);
+    }
     if s.profile != *p {
         changes.push(Change::Profile);
     }
@@ -621,6 +626,16 @@ mod tests {
         let shared = install_state_root(p);
         fs::create_dir_all(&shared).unwrap();
         fs::write(shared.join("epoch"), b"7\n").unwrap();
+    }
+
+    #[test]
+    fn old_adapter_requires_rediscovery() {
+        let tmp = tempdir().unwrap();
+        let p = profile(tmp.path());
+        prepare(&p, &compiler(tmp.path()));
+        let mut old = observe(&p, None, false).unwrap();
+        old.adapter_version = env!("CARGO_PKG_VERSION").into();
+        assert!(check(&p, &old).unwrap().rediscover);
     }
 
     #[test]

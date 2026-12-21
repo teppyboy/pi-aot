@@ -89,6 +89,7 @@ pub fn remove(p: &Profile) -> Result<bool> {
     if records.remove(&p.id).is_none() {
         return Ok(false);
     }
+    crate::shim::detach(&global, p)?;
     store(&global, &records)?;
     Ok(records.is_empty())
 }

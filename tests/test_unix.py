@@ -90,7 +90,7 @@ class UnixInstallerTests(unittest.TestCase):
         env["HOME"] = str(self.home)
         return env
 
-    def run_installer(self, prefix, assets, qualified=True):
+    def run_installer(self, prefix, assets, qualified=True, *, record=None, args=()):
         installer = self.root / "install/install.sh"
         installer.parent.mkdir(exist_ok=True)
         installer.write_bytes(INSTALLER.read_bytes())
@@ -98,7 +98,7 @@ class UnixInstallerTests(unittest.TestCase):
         registry.parent.mkdir(exist_ok=True)
         digest = (assets / f"pi-aot-{self.target}.zip.sha256").read_text().split()[0]
         registry.write_text(json.dumps({"schema": 1, "targets": {
-            self.target: {"qualified": qualified, "sha256": digest}
+            self.target: record if record is not None else {"qualified": qualified, "sha256": digest}
         }}))
         return subprocess.run(
             [
@@ -108,6 +108,7 @@ class UnixInstallerTests(unittest.TestCase):
                 str(prefix),
                 "--assets",
                 str(assets),
+                *args,
             ],
             env=self.env(),
             capture_output=True,
@@ -120,6 +121,34 @@ class UnixInstallerTests(unittest.TestCase):
         prefix = self.root / "prefix"
         self.assertNotEqual(self.run_installer(prefix, assets, False).returncode, 0)
         self.assertFalse(prefix.exists())
+
+    def test_experimental(self):
+        assets = build_assets(self.root, self.target)
+        prefix = self.root / "prefix"
+        archive = assets / f"pi-aot-{self.target}.zip"
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        record = {"qualified": False, "experimental": True}
+        flags = ("--experimental", "--sha256", digest)
+        for entry, args in (
+            (record, ()), (record, flags[:1]), (record, flags[1:]),
+            (record, (*flags[:2], "bad")), (record, (*flags[:2], "0" * 64)),
+            ({"qualified": False}, flags), ({"qualified": True}, flags),
+            ({**record, "sha256": "0" * 64}, flags),
+            ({"qualified": True, "sha256": "0" * 64}, flags),
+        ):
+            with self.subTest(entry=entry, args=args):
+                result = self.run_installer(prefix, assets, record=entry, args=args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(prefix.exists())
+        pinned = {**record, "sha256": digest}
+        result = self.run_installer(prefix, assets, record=pinned, args=flags[:1])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_installer(prefix, assets, record=record, args=flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((prefix / "bin/pi-aot").read_bytes(), b"v1")
+        Path(str(archive) + ".sha256").write_text(f"{digest}  wrong.zip\n")
+        result = self.run_installer(prefix, assets, record=record, args=flags)
+        self.assertNotEqual(result.returncode, 0)
 
     def test_foreign(self):
         assets = build_assets(self.root, self.target)

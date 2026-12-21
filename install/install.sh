@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-  printf 'usage: sh install.sh --prefix DIR [--assets DIR]\n'
+  printf 'usage: sh install.sh --prefix DIR [--assets DIR] [--experimental [--sha256 HEX]]\n'
 }
 
 die() {
@@ -12,6 +12,8 @@ die() {
 
 prefix=
 assets=.
+experimental=no
+sha256=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prefix)
@@ -30,6 +32,21 @@ while [ "$#" -gt 0 ]; do
       ;;
     --assets=*)
       assets=${1#*=}
+      shift
+      ;;
+    --experimental)
+      experimental=yes
+      shift
+      ;;
+    --sha256|--sha256=*)
+      if [ "$1" = --sha256 ]; then
+        [ "$#" -ge 2 ] || die "--sha256 requires HEX"
+        shift
+        sha256=$1
+      else
+        sha256=${1#*=}
+      fi
+      [ -n "$sha256" ] || die "--sha256 requires HEX"
       shift
       ;;
     -h|--help)
@@ -65,23 +82,36 @@ checksum="$archive.sha256"
 [ -f "$checksum" ] || die "missing checksum: $checksum"
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
-python3 -I - "$0" "$prefix" "$archive" "$target" <<'PY'
+python3 -I - "$0" "$prefix" "$archive" "$target" "$experimental" "$sha256" <<'PY'
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
 import zipfile
 
-script, prefix, archive, target = sys.argv[1:]
+script, prefix, archive, target, experimental, supplied = sys.argv[1:]
 archive = Path(archive)
 registry = Path(script).resolve().parent.parent / "release/targets.json"
 records = json.loads(registry.read_text())
 record = records["targets"].get(target, {})
-if records.get("schema") != 1 or record.get("qualified") is not True:
+opted_in = (experimental == "yes" and record.get("qualified") is False
+            and record.get("experimental") is True)
+if records.get("schema") != 1 or not (record.get("qualified") is True or opted_in):
     sys.exit(f"install.sh: unqualified target: {target}")
+expected = record.get("sha256")
+if supplied and not opted_in:
+    sys.exit("install.sh: --sha256 requires --experimental on an experimental target")
+if opted_in:
+    if (supplied or expected is None) and not re.fullmatch(r"[0-9a-fA-F]{64}", supplied):
+        sys.exit("install.sh: provide an independently trusted --sha256 HEX (64 hex digits)")
+    if expected is None:
+        expected = supplied.lower()
+    elif supplied and supplied.lower() != expected:
+        sys.exit("install.sh: --sha256 conflicts with registry checksum")
 
 files = ("adapter/main.js", "LICENSE", "THIRD-PARTY-NOTICES.txt", "pi-aot")
 # macOS aliases /tmp and /var. Resolve ancestors, not the install destination.
@@ -103,7 +133,7 @@ with archive.open("rb") as stream:
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         digest.update(block)
     checksum = Path(str(archive) + ".sha256").read_text().rstrip("\n")
-    if digest.hexdigest() != record.get("sha256") or checksum != f"{digest.hexdigest()}  {archive.name}":
+    if digest.hexdigest() != expected or checksum != f"{digest.hexdigest()}  {archive.name}":
         sys.exit("install.sh: checksum mismatch")
     with zipfile.ZipFile(stream) as package:
         if sorted(package.namelist()) != sorted(files) or any(

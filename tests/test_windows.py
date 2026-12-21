@@ -80,7 +80,7 @@ def _make_assets(root, target, exe, entries=None, checksum=None):
     return assets, archive
 
 
-def _install(prefix, assets, timeout=120):
+def _install(prefix, assets, *options, timeout=120):
     args = [
         POWERSHELL,
         "-NoProfile",
@@ -93,6 +93,7 @@ def _install(prefix, assets, timeout=120):
         str(prefix),
         "-Assets",
         str(assets),
+        *options,
     ]
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
@@ -150,6 +151,8 @@ class WindowsContractTests(unittest.TestCase):
         for token in (
             "$Prefix",
             "$Assets",
+            "[switch]$Experimental",
+            "[string]$Sha256",
             "ReparsePoint",
             "targets.json",
             "qualified",
@@ -176,6 +179,45 @@ class WindowsContractTests(unittest.TestCase):
 
 @unittest.skipUnless(WINDOWS_HOST, SKIP_WINDOWS)
 class WindowsInstallTests(unittest.TestCase):
+    def test_experimental_trust(self):
+        target = _host_target()
+        exe = _pe_executable(MACHINES[target])
+        with tempfile.TemporaryDirectory(prefix="pi-aot-windows-") as tmp:
+            root = Path(tmp)
+            prefix = root / "prefix"
+            assets, archive = _make_assets(root, target, exe)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            registry = root / "release/targets.json"
+            record = {"qualified": False, "experimental": True}
+            opts = ("-Experimental", "-Sha256", digest.upper())
+            for entry, args in (
+                (record, ()),
+                (record, opts[:1]),
+                (record, opts[1:]),
+                (record, (*opts[:2], "0" * 64)),
+                (record, (*opts[:2], "invalid")),
+                (dict(record, experimental="true"), opts),
+                (dict(record, sha256="0" * 64), opts),
+                ({"qualified": True, "sha256": "0" * 64}, opts),
+            ):
+                with self.subTest(entry=entry, args=args):
+                    registry.write_text(json.dumps({"schema": 1, "targets": {target: entry}}))
+                    self.assertNotEqual(_install(prefix, assets, *args).returncode, 0)
+                    self.assertFalse(prefix.exists())
+
+            registry.write_text(json.dumps({"schema": 1, "targets": {target: record}}))
+            result = _install(prefix, assets, *opts)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed = prefix / "bin/pi-aot.exe"
+            self.assertEqual(installed.read_bytes(), exe)
+            pinned = dict(record, sha256=digest)
+            registry.write_text(json.dumps({"schema": 1, "targets": {target: pinned}}))
+            result = _install(prefix, assets, "-Experimental")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed.write_bytes(b"modified")
+            self.assertNotEqual(_install(prefix, assets, *opts).returncode, 0)
+            self.assertEqual(installed.read_bytes(), b"modified")
+
     def test_layout(self):
         target = _host_target()
         exe = _pe_executable(MACHINES[target])

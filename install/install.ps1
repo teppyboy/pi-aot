@@ -2,7 +2,10 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Prefix,
-    [string]$Assets
+    [string]$Assets,
+    [switch]$Experimental,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')]
+    [string]$Sha256
 )
 
 Set-StrictMode -Version 2.0
@@ -197,8 +200,24 @@ function Install-PiAot {
     $target = Get-HostTarget
     $registry = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\release\targets.json') -Raw | ConvertFrom-Json
     $record = $registry.targets.$target
-    if ($registry.schema -ne 1 -or $record.qualified -isnot [bool] -or -not $record.qualified) {
-        throw "Unqualified target: $target"
+    if ($registry.schema -ne 1 -or $record.qualified -isnot [bool]) {
+        throw "Invalid target registry entry: $target"
+    }
+    if (-not $record.qualified) {
+        if (-not $Experimental -or $record.experimental -isnot [bool] -or -not $record.experimental) {
+            throw "Unqualified target: $target (experimental targets require -Experimental)"
+        }
+    }
+    if ($record.PSObject.Properties['sha256']) {
+        $trusted = $record.sha256
+        if ($trusted -isnot [string] -or $trusted -cnotmatch '\A[0-9a-fA-F]{64}\z' -or
+            ($Sha256 -and $Sha256 -ne $trusted)) {
+            throw "Invalid or conflicting registry checksum for $target"
+        }
+    } elseif ($record.qualified -or -not $Sha256) {
+        throw "Missing registry checksum for $target; experimental builds require an independently trusted -Sha256 HEX"
+    } else {
+        $trusted = $Sha256
     }
     $machine = $TargetMachines[$target]
     $archiveName = "pi-aot-$target.zip"
@@ -210,7 +229,7 @@ function Install-PiAot {
     Assert-NotReparse $archivePath
     Assert-NotReparse $checksumPath
     $expected = Read-ExpectedChecksum -ChecksumPath $checksumPath -ArchiveName $archiveName
-    if ($record.sha256 -ne $expected -or (Get-FileSha256 -Path $archivePath) -ne $expected) {
+    if ($trusted -ne $expected -or (Get-FileSha256 -Path $archivePath) -ne $expected) {
         throw "Checksum mismatch for $archiveName"
     }
 

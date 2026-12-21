@@ -72,6 +72,24 @@ version-matched to the adapter and executable, with its checksum file using
 hex, two spaces, filename, and keep npm and standalone artifacts byte-identical
 for the launcher and adapter. Packaging changes are not qualification evidence.
 
+## Native qualification preflight
+
+On each target host, use Python 3.11+ and a ZIP digest from the trusted build:
+
+```sh
+python3 release/host_check.py <standalone-zip> <trusted-sha256>
+python3 release/host_check.py <standalone-zip> <trusted-sha256> --evidence <private-run-dir>
+```
+
+The first command checks host, archive layout, digest and executable architecture.
+It does not run Pi or qualify a target. The second also validates a completed
+`manifest.json` and its referenced files using the release gates. Neither changes
+the registry. Use `py -3` instead of `python3` on Windows if needed.
+
+The native benchmark and worker runners currently support Linux x64 only.
+Other hosts still need native measurement and worker support. Do not relabel
+Linux results, CI matrix checks or a successful interactive launch as evidence.
+
 ## Release and publication
 
 Development tasks do not push, tag, publish, install a service, modify PATH or

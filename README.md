@@ -1,7 +1,9 @@
 # Pi AOT
 
 Pi AOT aims to speed up an existing official Pi installation without modifying it.
-**Linux x64 only:** the [release registry](release/targets.json) pins one
+**Qualified: Linux x64. Experimental: Linux ARM64, macOS x64/ARM64 and Windows x64/ARM64.**
+
+The [release registry](release/targets.json) pins one
 qualified standalone ZIP built from [16c891c](https://github.com/teppyboy/pi-aot/commit/16c891c48ada492878a496567a56f5931b5bb090).
 Qualification covers managed Pi 1.10.0, Node 24.14.0 and Bun Canary
 `1.5.1-canary.1+00feebc70`. It does not qualify other builds or compiler revisions.
@@ -12,7 +14,7 @@ stages a disposable copy of Pi and prepares embedded global extensions. The offi
 package manager stay authoritative. Original pi-aot code is MIT licensed; see
 [LICENSE](LICENSE) and [docs/licensing.md](docs/licensing.md).
 
-Qualification does not publish a binary release. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
+[GitHub v0.1.0](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.0) ships the Linux x64 ZIP and checksum only. Download both into the same directory and use the installer from the matching source tag. There is no npm release. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
 For architecture and scope, read the [design](docs/superpowers/specs/2026-12-21-pi-aot-design.md)
 and [implementation plan](docs/superpowers/plans/2026-12-21-pi-aot-v1.md).
 
@@ -177,17 +179,30 @@ locations, never invokes the legacy `manage update --self` flow, and does not
 copy personal profiles, sessions, binaries or local notes into releases. See
 [docs/publication-audit.md](docs/publication-audit.md).
 
+## Experimental targets
+
+Linux ARM64, macOS x64/ARM64 and Windows x64/ARM64 have user-reported startup
+success, not native qualification or verified speedups. They retain managed
+launch. Build locally on the target host with `cargo fetch --locked` and
+`python3 ci/candidate.py <target>` (for example `darwin-arm64`). Keep the
+ZIP and its `.sha256` sidecar together. Use the digest from your trusted build
+record, never a checksum obtained only from an untrusted download.
+
+```sh
+sh install/install.sh --prefix PREFIX --assets DIR --experimental --sha256 HEX
+```
+
+```powershell
+.\install\install.ps1 -Prefix PREFIX -Assets DIR -Experimental -Sha256 HEX
+```
+
+Experimental opt-in cannot override a registry pin.
+
 ## Unsupported targets
 
-The qualified Linux x64 ZIP requires official managed Pi 1.10.0 in the
-readable managed Node layout. Linux
-ARM64, macOS x64/ARM64 and Windows x64/ARM64 remain release goals pending real
-host qualification records; alternate libc, CPU variants, other Pi versions and
-opaque standalone Pi layouts are unsupported until separately qualified.
-Synthetic tests, emulation and fabricated records never qualify a target. On an
-unsupported or unqualified combination pi-aot reports the limitation and
-forwards to official Pi; clearly distinguish that official-only fallback from
-acceleration.
+All targets require the
+readable managed Node layout of official Pi 1.10.0. Alternate libc, CPU variants,
+other Pi versions and opaque standalone Pi layouts remain unsupported.
 
 ## Uninstall
 

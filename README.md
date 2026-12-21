@@ -14,7 +14,7 @@ stages a disposable copy of Pi and prepares embedded global extensions. The offi
 package manager stay authoritative. Original pi-aot code is MIT licensed; see
 [LICENSE](LICENSE) and [docs/licensing.md](docs/licensing.md).
 
-[GitHub v0.1.0](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.0) ships the Linux x64 ZIP and checksum only. Download both into the same directory and use the installer from the matching source tag. There is no npm release. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
+[GitHub v0.1.0](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.0) provides a ZIP and checksum for each of the six targets. Download the pair for your platform into one directory. Use the installer from the matching source tag. There is no npm release. See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally.
 For architecture and scope, read the [design](docs/superpowers/specs/2026-12-21-pi-aot-design.md)
 and [implementation plan](docs/superpowers/plans/2026-12-21-pi-aot-v1.md).
 
@@ -183,10 +183,11 @@ copy personal profiles, sessions, binaries or local notes into releases. See
 
 Linux ARM64, macOS x64/ARM64 and Windows x64/ARM64 have user-reported startup
 success, not native qualification or verified speedups. They retain managed
-launch. Build locally on the target host with `cargo fetch --locked` and
-`python3 ci/candidate.py <target>` (for example `darwin-arm64`). Keep the
-ZIP and its `.sha256` sidecar together. Use the digest from your trusted build
-record, never a checksum obtained only from an untrusted download.
+launch. Use the experimental ZIP and its matching .sha256 sidecar from the
+release. Replace HEX below with the digest from the trusted release notes.
+The original v0.1.0 tag predates the experimental uploads; its installer
+requires this explicit digest. The Windows builds include a stable Rust
+metadata fix and rehash watched inputs instead of relying on file IDs.
 
 ```sh
 sh install/install.sh --prefix PREFIX --assets DIR --experimental --sha256 HEX

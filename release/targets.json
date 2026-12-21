@@ -9,23 +9,28 @@
     },
     "linux-arm64": {
       "qualified": false,
-      "experimental": true
+      "experimental": true,
+      "sha256": "d1e09f89d7f72a6613464c548357fa8d4a42a90d34b2dfe627d6e58bd99c8035"
     },
     "darwin-x64": {
       "qualified": false,
-      "experimental": true
+      "experimental": true,
+      "sha256": "9fc94a1a22b75be22830499c1fcf4b2c170541281009c1e8c5f30cb5ffbab215"
     },
     "darwin-arm64": {
       "qualified": false,
-      "experimental": true
+      "experimental": true,
+      "sha256": "ee226ab71a4caf5e2b70698de334cd7ff12ffbffa0c3bdbf2e26a793e91b47a7"
     },
     "windows-x64": {
       "qualified": false,
-      "experimental": true
+      "experimental": true,
+      "sha256": "802cf95d2e7e97b0b435693945c99be8f4202406bcd874105f6df1c01a64b8e4"
     },
     "windows-arm64": {
       "qualified": false,
-      "experimental": true
+      "experimental": true,
+      "sha256": "75f20e906ebac12ef784f25bc3c243955b865a9165086ad84396ea29318d5f9e"
     }
   }
 }

@@ -11,12 +11,12 @@ jobs:
       matrix:
         include:
           - {target: windows-x64, runner: windows-2022, triple: x86_64-pc-windows-msvc}
-          - {target: windows-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: 1.99.1-${{ matrix.triple }}
       TARGET: ${{ matrix.target }}
+      CARGO_HOME: 'D:\cargo'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

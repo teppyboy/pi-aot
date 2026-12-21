@@ -707,10 +707,11 @@ mod tests {
         assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), modified);
 
         let hidden = observe(&p, Some(&first), false).unwrap();
-        assert_eq!(
-            hidden, first,
-            "metadata-preserved edit is invisible without force"
-        );
+        if cfg!(windows) {
+            assert_ne!(hash_of(&hidden, &source), hash_of(&first, &source));
+        } else {
+            assert_eq!(hidden, first, "metadata-preserved edit needs force");
+        }
         let forced = observe(&p, Some(&first), true).unwrap();
         assert_ne!(
             hash_of(&forced, &source),

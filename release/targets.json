@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "targets": {
+    "linux-x64": {
+      "qualified": false
+    },
+    "linux-arm64": {
+      "qualified": false
+    },
+    "darwin-x64": {
+      "qualified": false
+    },
+    "darwin-arm64": {
+      "qualified": false
+    },
+    "windows-x64": {
+      "qualified": false
+    },
+    "windows-arm64": {
+      "qualified": false
+    }
+  }
+}

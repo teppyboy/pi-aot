@@ -1,0 +1,76 @@
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: "3.11.9"
+      - uses: oven-sh/setup-bun@v2.0.2
+        with:
+          bun-version: "1.5.0"
+      - name: Pin Rust toolchain
+        run: |
+          rustup toolchain install "1.99.1" --profile minimal
+          rustup component add rustfmt clippy --toolchain "1.99.1"
+          rustup default "1.99.1"
+      - name: Check Rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo build --release --locked
+          cargo test --locked
+      - name: Check Bun
+        run: bun test ./adapter
+      - name: Check Python
+        run: python3 -m unittest discover -s tests -v
+  validate:
+    name: validate ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-x64
+            runner: macos-15-intel
+          - target: darwin-arm64
+            runner: macos-14
+          - target: windows-x64
+            runner: windows-2022
+          - target: windows-arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: "3.11.9"
+      - name: Validate native target
+        shell: bash
+        run: python3 ci/check.py --target "${{ matrix.target }}"
+      - name: Exercise native installer fixtures
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m unittest discover -s tests -p test_windows.py -v
+          else
+            python3 -m unittest discover -s tests -p test_unix.py -v
+          fi

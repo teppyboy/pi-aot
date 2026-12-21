@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "profile": "corpus",
+  "ordered": true,
+  "entries": [
+    {
+      "id": "npm-alpha",
+      "origin": "global",
+      "kind": "npm",
+      "name": "alpha",
+      "source": "agent/packages/npm-alpha/extensions/index.ts",
+      "tools": [
+        "alpha_echo"
+      ],
+      "commands": [
+        "alpha:status"
+      ],
+      "resources": [
+        "agent/packages/npm-alpha/prompts/review.md",
+        "agent/packages/npm-alpha/themes/alpha.json"
+      ]
+    },
+    {
+      "id": "git-beta",
+      "origin": "global",
+      "kind": "git",
+      "name": "beta",
+      "source": "agent/packages/git-beta/extensions/index.ts",
+      "tools": [
+        "beta_time"
+      ],
+      "commands": [
+        "beta:sync"
+      ],
+      "resources": [
+        "agent/packages/git-beta/prompts/beta.md",
+        "agent/packages/git-beta/themes/beta.json"
+      ]
+    },
+    {
+      "id": "local-gamma",
+      "origin": "global",
+      "kind": "local",
+      "name": "gamma",
+      "source": "agent/packages/local-gamma/extensions/index.ts",
+      "tools": [
+        "gamma_echo"
+      ],
+      "commands": [
+        "gamma:status"
+      ],
+      "resources": [
+        "agent/packages/local-gamma/resources/notes.txt",
+        "agent/packages/local-gamma/themes/gamma.json"
+      ]
+    },
+    {
+      "id": "loose-delta",
+      "origin": "global",
+      "kind": "loose",
+      "name": "delta",
+      "source": "agent/extensions/loose-delta.ts",
+      "tools": [
+        "delta_inspect"
+      ],
+      "commands": [
+        "delta:ping"
+      ],
+      "resources": []
+    },
+    {
+      "id": "loose-epsilon",
+      "origin": "global",
+      "kind": "loose",
+      "name": "epsilon",
+      "source": "agent/extensions/loose-epsilon.ts",
+      "tools": [
+        "epsilon_check"
+      ],
+      "commands": [
+        "epsilon:check"
+      ],
+      "resources": []
+    }
+  ],
+  "tools": [
+    "alpha_echo",
+    "beta_time",
+    "gamma_echo",
+    "delta_inspect",
+    "epsilon_check"
+  ],
+  "commands": [
+    "alpha:status",
+    "beta:sync",
+    "gamma:status",
+    "delta:ping",
+    "epsilon:check"
+  ],
+  "resources": [
+    "agent/packages/npm-alpha/prompts/review.md",
+    "agent/packages/npm-alpha/themes/alpha.json",
+    "agent/packages/git-beta/prompts/beta.md",
+    "agent/packages/git-beta/themes/beta.json",
+    "agent/packages/local-gamma/resources/notes.txt",
+    "agent/packages/local-gamma/themes/gamma.json"
+  ],
+  "loadErrors": [],
+  "provider": {
+    "id": "local",
+    "model": "local/deterministic",
+    "method": "get_state",
+    "deterministic": true
+  }
+}

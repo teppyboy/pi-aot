@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+state = home / ".pi-fixture"
+state.mkdir(parents=True, exist_ok=True)
+args = sys.argv[1:]
+with (state / "bun.log").open("a") as log:
+    log.write(json.dumps(args) + "\n")
+if args and args[0] == "--revision":
+    print("1.5.1-canary.1+bf1961009")
+    sys.exit(0)
+step = os.environ.get("FAKE_BUN_STEP", "build")
+barriers = {b for b in os.environ.get("FAKE_BUN_BARRIER", "").split(",") if b}
+barrier_dir = Path(os.environ.get("FAKE_BUN_BARRIER_DIR", str(state / "barriers")))
+barrier_dir.mkdir(parents=True, exist_ok=True)
+if step in barriers:
+    (barrier_dir / f"entered-{step}").write_text("1\n")
+    deadline = time.time() + float(os.environ.get("FAKE_BUN_BARRIER_TIMEOUT", "30"))
+    while not (barrier_dir / f"release-{step}").exists() and time.time() < deadline:
+        time.sleep(0.02)
+if step == os.environ.get("FAKE_BUN_FAIL", ""):
+    print(f"fake bun failed at {step}", file=sys.stderr)
+    sys.exit(77)
+if args and args[0] == "build":
+    for index, arg in enumerate(args):
+        if arg == "--outfile" and index + 1 < len(args):
+            out = Path(args[index + 1])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("#!/bin/sh\nexit 0\n")
+            out.chmod(0o755)
+    print("fake bun built: " + " ".join(args))
+    sys.exit(0)
+print(json.dumps({"args": args, "step": step}))

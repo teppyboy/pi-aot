@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "name": "pi-aot-corpus",
+  "license": "MIT",
+  "piVersion": "1.10.0",
+  "ordered": true,
+  "packages": [
+    {
+      "id": "npm-alpha",
+      "kind": "npm",
+      "name": "pi-corpus-npm-alpha",
+      "version": "1.0.0",
+      "spec": "npm:pi-corpus-npm-alpha@1.0.0",
+      "path": "agent/packages/npm-alpha",
+      "extensions": [
+        "extensions/index.ts"
+      ],
+      "resources": [
+        "prompts/review.md",
+        "themes/alpha.json"
+      ],
+      "license": "MIT",
+      "source": "original"
+    },
+    {
+      "id": "git-beta",
+      "kind": "git",
+      "name": "pi-corpus-git-beta",
+      "version": "2.3.0",
+      "spec": "git:pinned@2f6c9b1a0d3e4f5a6b7c8d9e0f1a2b3c4d5e6f70",
+      "revision": "2f6c9b1a0d3e4f5a6b7c8d9e0f1a2b3c4d5e6f70",
+      "path": "agent/packages/git-beta",
+      "extensions": [
+        "extensions/index.ts"
+      ],
+      "resources": [
+        "prompts/beta.md",
+        "themes/beta.json"
+      ],
+      "license": "MIT",
+      "source": "original"
+    },
+    {
+      "id": "local-gamma",
+      "kind": "local",
+      "name": "pi-corpus-local-gamma",
+      "version": "0.4.0",
+      "spec": "./packages/local-gamma",
+      "path": "agent/packages/local-gamma",
+      "extensions": [
+        "extensions/index.ts"
+      ],
+      "resources": [
+        "resources/notes.txt",
+        "themes/gamma.json"
+      ],
+      "license": "MIT",
+      "source": "original"
+    }
+  ],
+  "loose": [
+    {
+      "id": "loose-delta",
+      "kind": "loose",
+      "name": "loose-delta",
+      "version": "1.0.0",
+      "spec": "./extensions/loose-delta.ts",
+      "path": "agent/extensions/loose-delta.ts",
+      "license": "MIT",
+      "source": "original"
+    },
+    {
+      "id": "loose-epsilon",
+      "kind": "loose",
+      "name": "loose-epsilon",
+      "version": "1.0.0",
+      "spec": "./extensions/loose-epsilon.ts",
+      "path": "agent/extensions/loose-epsilon.ts",
+      "license": "MIT",
+      "source": "original"
+    }
+  ],
+  "resources": [
+    {
+      "package": "npm-alpha",
+      "path": "prompts/review.md"
+    },
+    {
+      "package": "npm-alpha",
+      "path": "themes/alpha.json"
+    },
+    {
+      "package": "git-beta",
+      "path": "prompts/beta.md"
+    },
+    {
+      "package": "git-beta",
+      "path": "themes/beta.json"
+    },
+    {
+      "package": "local-gamma",
+      "path": "resources/notes.txt"
+    },
+    {
+      "package": "local-gamma",
+      "path": "themes/gamma.json"
+    }
+  ],
+  "provider": {
+    "id": "local",
+    "kind": "deterministic-local",
+    "path": "agent/provider/provider.py",
+    "command": [
+      "python3",
+      "agent/provider/provider.py"
+    ],
+    "models": [
+      "local/deterministic"
+    ],
+    "method": "get_state",
+    "network": false,
+    "credentials": false
+  },
+  "registrationSnapshot": "registration.json"
+}

@@ -1,0 +1,33 @@
+# Git-tracked paths eligible for release staging. Comments and blank lines are ignored.
+# Historical root benchmarks, raw logs, results-bolt and machine notes stay excluded.
+.gitignore
+.github/workflows/*.yml
+AGENTS.md
+CONTRIBUTING.md
+README.md
+SECURITY.md
+Cargo.toml
+Cargo.lock
+LICENSE
+src/**
+adapter/**
+ci/*.py
+install/install.sh
+install/install.ps1
+npm/README.md
+npm/main.js
+npm/package.json
+npm/platform-package.json
+contracts/**
+benchmark/**
+scheduler/**
+docs/research/*.md
+docs/superpowers/**
+docs/publication-audit.md
+docs/licensing.md
+release/*.py
+release/targets.json
+release/allowlist.txt
+tests/*.py
+tests/fixtures/**
+!tests/fixtures/**/*.wasm

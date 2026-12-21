@@ -1,0 +1,11 @@
+{
+  "name": "pi-aot",
+  "version": "0.0.0",
+  "description": "Reversible startup accelerator for official Pi installations",
+  "license": "MIT",
+  "main": "main.js",
+  "bin": {
+    "pi-aot": "main.js"
+  },
+  "optionalDependencies": {}
+}

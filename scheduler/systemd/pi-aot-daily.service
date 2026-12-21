@@ -1,0 +1,6 @@
+[Unit]
+Description=pi-aot daily compiler check
+
+[Service]
+Type=oneshot
+ExecStart={{COMMAND}}

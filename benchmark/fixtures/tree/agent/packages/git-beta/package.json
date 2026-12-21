@@ -1,0 +1,17 @@
+{
+  "name": "pi-corpus-git-beta",
+  "version": "2.3.0",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
+    "prompts": [
+      "./prompts/beta.md"
+    ],
+    "themes": [
+      "./themes/beta.json"
+    ]
+  }
+}

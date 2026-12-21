@@ -1,0 +1,8 @@
+{
+  "name": "pi-aot",
+  "version": "0.0.0",
+  "description": "Platform executable and bundled adapter for pi-aot",
+  "license": "MIT",
+  "os": [],
+  "cpu": []
+}

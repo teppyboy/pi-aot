@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the pi-aot daily check
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

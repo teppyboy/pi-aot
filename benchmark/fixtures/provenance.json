@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "license": "MIT",
+  "origin": "Original synthetic code authored for the pi-aot corpus fixture",
+  "redistributable": true,
+  "sources": [
+    {
+      "id": "npm-alpha",
+      "source": "original",
+      "license": "MIT",
+      "version": "1.0.0",
+      "path": "agent/packages/npm-alpha"
+    },
+    {
+      "id": "git-beta",
+      "source": "original",
+      "license": "MIT",
+      "version": "2.3.0",
+      "revision": "2f6c9b1a0d3e4f5a6b7c8d9e0f1a2b3c4d5e6f70",
+      "path": "agent/packages/git-beta"
+    },
+    {
+      "id": "local-gamma",
+      "source": "original",
+      "license": "MIT",
+      "version": "0.4.0",
+      "path": "agent/packages/local-gamma"
+    },
+    {
+      "id": "loose-delta",
+      "source": "original",
+      "license": "MIT",
+      "version": "1.0.0",
+      "path": "agent/extensions/loose-delta.ts"
+    },
+    {
+      "id": "loose-epsilon",
+      "source": "original",
+      "license": "MIT",
+      "version": "1.0.0",
+      "path": "agent/extensions/loose-epsilon.ts"
+    },
+    {
+      "id": "local",
+      "source": "original",
+      "license": "MIT",
+      "path": "agent/provider/provider.py"
+    }
+  ]
+}

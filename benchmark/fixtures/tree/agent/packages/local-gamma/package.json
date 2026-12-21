@@ -1,0 +1,14 @@
+{
+  "name": "pi-corpus-local-gamma",
+  "version": "0.4.0",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
+    "themes": [
+      "./themes/gamma.json"
+    ]
+  }
+}

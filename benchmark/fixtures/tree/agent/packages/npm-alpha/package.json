@@ -1,0 +1,17 @@
+{
+  "name": "pi-corpus-npm-alpha",
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ],
+    "prompts": [
+      "./prompts/review.md"
+    ],
+    "themes": [
+      "./themes/alpha.json"
+    ]
+  }
+}

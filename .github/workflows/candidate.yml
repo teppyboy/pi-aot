@@ -1,0 +1,48 @@
+name: candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: candidate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: "3.11.9"
+      - uses: oven-sh/setup-bun@v2.0.2
+        with:
+          bun-version: "1.5.0"
+      - name: Pin Rust toolchain
+        run: |
+          rustup toolchain install "1.99.1" --profile minimal
+          rustup default "1.99.1"
+      - name: Cache locked native dependencies for offline staging
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Run synthetic release tests
+        run: python3 -m unittest discover -s tests -p 'test_release.py' -v
+      - name: Stage private local candidate
+        env:
+          PI_AOT_CANDIDATE_OUT: ${{ runner.temp }}/pi-aot-candidate-private
+        run: python3 ci/candidate.py linux-x64
+  real-host:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: "3.11.9"
+      - name: Verify native host target
+        run: python3 ci/check.py --target linux-x64
+      - name: Check real-host qualification gate
+        run: python3 ci/candidate.py linux-x64 --promote

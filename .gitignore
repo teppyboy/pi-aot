@@ -1,0 +1,15 @@
+/.context/
+/bin/
+/oc/
+/profiles/
+/pi-stage/
+/empty/
+*.log
+*.zip
+__pycache__/
+.ruff_cache/
+.env*
+/bolt/
+
+/target/
+/runs/

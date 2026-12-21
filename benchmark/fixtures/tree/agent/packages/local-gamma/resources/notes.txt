@@ -1,0 +1,1 @@
+Local package resource used by the corpus fixture.

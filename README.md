@@ -2,7 +2,7 @@
 
 Pi AOT speeds up [Pi](https://github.com/earendil-works/pi) startup. It uses Bun Canary to compile a copy of Pi and your compatible global extensions into one executable. You keep your existing Pi installation, settings and sessions.
 
-[Download v0.1.0](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.0) · [Setup](#profile-setup) · [Benchmarks](#benchmarks) · [Commands](#cli)
+[Download v0.1.1](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.1) · [Setup](#profile-setup) · [Benchmarks](#benchmarks) · [Commands](#cli)
 
 ## Install routes
 
@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/teppyboy/pi-aot/main/install/get.ps1 | iex
 
 The [Linux and macOS script](install/get.sh) adds `~/.local/opt/pi-aot/bin` to your shell profile. Open a new terminal before [setup](#profile-setup).
 
-The [Windows script](install/get.ps1) adds `%LOCALAPPDATA%\Programs\pi-aot\bin` to your user PATH and current PowerShell session. If v0.1.0 has no state directory configured, the script sets `PI_AOT_HOME` to `%LOCALAPPDATA%\pi-aot` for your account.
+The [Windows script](install/get.ps1) adds `%LOCALAPPDATA%\Programs\pi-aot\bin` to your user PATH and current PowerShell session. When no home or data directory is configured, Pi AOT uses `%LOCALAPPDATA%\pi-aot` for its state.
 
 <details>
 <summary>Install from local files</summary>
@@ -45,7 +45,7 @@ sh install/install.sh --prefix PREFIX --assets DIR
 
 Linux ARM64, macOS and Windows start Pi through the Rust manager every time. We haven't measured the speedup on these platforms.
 
-For the v0.1.0 installer, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
+For the v0.1.1 installer, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
 Linux ARM64 and macOS:
 
@@ -89,11 +89,11 @@ We timed how long Pi took to answer the first RPC `get_state` request on Linux x
 
 | Runtime | Round 1 | Round 2 |
 | --- | ---: | ---: |
-| Official Pi on Node | 564.72 ms | 592.56 ms |
-| Core AOT, extensions loaded at runtime | 131.11 ms | 129.87 ms |
-| Pi AOT, extensions compiled in | 93.54 ms | 107.26 ms |
+| Official Pi on Node | 563.92 ms | 571.68 ms |
+| Core AOT, extensions loaded at runtime | 130.63 ms | 127.20 ms |
+| Pi AOT, extensions compiled in | 87.80 ms | 90.37 ms |
 
-We tested the Linux x64 ZIP built from [16c891c](https://github.com/teppyboy/pi-aot/commit/16c891c48ada492878a496567a56f5931b5bb090) with Pi 1.10.0, Node 24.14.0 and Bun Canary `1.5.1-canary.1+00feebc70`. [Reproduce the benchmark](benchmark/README.md).
+We tested the Linux x64 ZIP built from [accc1d7](https://github.com/teppyboy/pi-aot/commit/accc1d71d9d583dfa3745ac7908cb532435bef42) with Pi 1.10.0, Node 24.14.0 and Bun Canary `1.5.1-canary.1+00feebc70`. [Reproduce the benchmark](benchmark/README.md).
 
 ## CLI
 

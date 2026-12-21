@@ -152,10 +152,7 @@ class WindowsContractTests(unittest.TestCase):
                       "GetValueKind('Path')", "SetValue('Path', $updated, $kind)",
                       '$env:Path = Add-BinPath'):
             self.assertIn(token, update)
-        self.assertIn('!$env:HOME -and !$env:XDG_DATA_HOME -and !$env:PI_AOT_HOME', update)
-        self.assertIn("Join-Path $env:LOCALAPPDATA 'pi-aot'", update)
-        self.assertIn("SetEnvironmentVariable('PI_AOT_HOME', $root, 'User')", update)
-        self.assertIn('$env:PI_AOT_HOME = $root', update)
+        self.assertNotIn('SetEnvironmentVariable(', update)
         self.assertNotIn('LocalMachine', script)
         self.assertNotIn("SetEnvironmentVariable('Path'", script)
 

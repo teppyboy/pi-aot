@@ -34,8 +34,8 @@ main() {
     prefix="${HOME:?}/.local/opt/pi-aot"
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
-    src=https://raw.githubusercontent.com/teppyboy/pi-aot/8f3cafd2350d29e93576416d8bd042abc53e784b
-    url=https://github.com/teppyboy/pi-aot/releases/download/v0.1.0/pi-aot-$target.zip
+    src=https://raw.githubusercontent.com/teppyboy/pi-aot/e507322330af7db6ceaea84d6e0faf837446d0ec
+    url=https://github.com/teppyboy/pi-aot/releases/download/v0.1.1/pi-aot-$target.zip
     mkdir "$tmp/install" "$tmp/release"
     for file in install/install.sh release/targets.json; do
         curl --proto '=https' -fsSL "$src/$file" -o "$tmp/$file"
@@ -48,7 +48,7 @@ for line in sys.stdin:
         sys.exit(f"Checksum mismatch: {file}")
 ' <<'HASHES'
 2b5a5591849523ffa66d17d053cb8ad3250cde600d620fd477d6d1811e52be77  install/install.sh
-60da2a5f058ec8a8e7d68a69378f2d81bd91358f72045d380faa5bbeaffe5b5d  release/targets.json
+a4b33d9105731cc89f433a350035c6fdf004401252eedefda284752da549acef  release/targets.json
 HASHES
     )
     for asset in "$url" "$url.sha256"; do

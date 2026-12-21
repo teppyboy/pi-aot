@@ -20,8 +20,8 @@
         return $value + $bin
     }
 
-    $src = 'https://raw.githubusercontent.com/teppyboy/pi-aot/8f3cafd2350d29e93576416d8bd042abc53e784b'
-    $url = "https://github.com/teppyboy/pi-aot/releases/download/v0.1.0/pi-aot-$target.zip"
+    $src = 'https://raw.githubusercontent.com/teppyboy/pi-aot/e507322330af7db6ceaea84d6e0faf837446d0ec'
+    $url = "https://github.com/teppyboy/pi-aot/releases/download/v0.1.1/pi-aot-$target.zip"
     $prefix = Join-Path $env:LOCALAPPDATA 'Programs\pi-aot'
     $bin = Join-Path $prefix 'bin'
     if ($bin.Contains(';')) { throw 'Cannot add a directory containing ; to PATH.' }
@@ -31,7 +31,7 @@
         New-Item -ItemType Directory -Path "$tmp\install", "$tmp\release" | Out-Null
         $pins = @{
             'install/install.ps1' = '66a1abaa76878be052975c66bb6fb80142b1da01cdb1c81efef602bd2f276b46'
-            'release/targets.json' = '60da2a5f058ec8a8e7d68a69378f2d81bd91358f72045d380faa5bbeaffe5b5d'
+            'release/targets.json' = 'a4b33d9105731cc89f433a350035c6fdf004401252eedefda284752da549acef'
         }
         foreach ($file in $pins.Keys) {
             $path = Join-Path $tmp $file
@@ -57,15 +57,6 @@
             $key.Dispose()
         }
         $env:Path = Add-BinPath $env:Path $false
-        # The published v0.1.0 launcher predates the LOCALAPPDATA fallback.
-        if (!$env:HOME -and !$env:XDG_DATA_HOME -and !$env:PI_AOT_HOME) {
-            $root = [Environment]::GetEnvironmentVariable('PI_AOT_HOME', 'User')
-            if (!$root) {
-                $root = Join-Path $env:LOCALAPPDATA 'pi-aot'
-                [Environment]::SetEnvironmentVariable('PI_AOT_HOME', $root, 'User')
-            }
-            $env:PI_AOT_HOME = $root
-        }
         Write-Host 'Pi AOT is on PATH in this session. Sign out and back in to refresh other apps.'
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force

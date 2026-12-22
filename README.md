@@ -2,9 +2,11 @@
 
 Pi AOT speeds up [Pi](https://github.com/earendil-works/pi) startup. It uses Bun Canary to compile a copy of Pi and your compatible global extensions into one executable. You keep your existing Pi installation, settings and sessions.
 
-[Download v0.1.1](https://github.com/teppyboy/pi-aot/releases/tag/v0.1.1) · [Setup](#profile-setup) · [Benchmarks](#benchmarks) · [Commands](#cli)
+[Download latest](https://github.com/teppyboy/pi-aot/releases/latest) · [Setup](#profile-setup) · [Benchmarks](#benchmarks) · [Commands](#cli)
 
 ## Install routes
+
+Both commands install the latest stable GitHub release of Pi AOT. Run the same command again to upgrade.
 
 You'll need the official managed Node install of Pi. CI tests npm's latest Pi release. Pi AOT isn't on npm.
 
@@ -45,7 +47,7 @@ sh install/install.sh --prefix PREFIX --assets DIR
 
 Linux ARM64, macOS and Windows start Pi through the Rust manager every time. We haven't measured the speedup on these platforms.
 
-For the v0.1.1 installer, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
+For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
 Linux ARM64 and macOS:
 

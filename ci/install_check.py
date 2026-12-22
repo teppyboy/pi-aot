@@ -1,6 +1,5 @@
 """Offline bootstrap acceptance for a verified native candidate, never qualification."""
 
-import hashlib
 import json
 import os
 import shutil
@@ -13,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 _WINDOWS = r'''
 $ErrorActionPreference = 'Stop'
 function Read-Host { 'yes' }
+function Invoke-RestMethod([uri]$Uri) {
+    Get-Content -Raw -LiteralPath (Join-Path $env:STAGE 'latest') | ConvertFrom-Json
+}
 function Invoke-WebRequest([switch]$UseBasicParsing, [uri]$Uri, $OutFile) {
     Copy-Item -LiteralPath (Join-Path $env:STAGE $Uri.Segments[-1]) -Destination $OutFile
 }
@@ -40,19 +42,14 @@ def _stage(archive: Path, digest: str, stage: Path, suffix: str) -> str:
     # Git for Windows can check out CRLF; bootstrap pins Git blob bytes.
     (stage / installer.name).write_bytes(installer.read_bytes().replace(b'\r\n', b'\n'))
     script = installer.with_name(f'get.{suffix}').read_text(encoding='utf-8')
-    original = (ROOT / 'release/targets.json').read_bytes().replace(b'\r\n', b'\n')
-    pin = hashlib.sha256(original).hexdigest()
     target = archive.stem.removeprefix('pi-aot-')
-    try:
-        targets = json.loads(original)['targets']
-    except (ValueError, KeyError, TypeError) as exc:
-        raise ValueError('Invalid bootstrap registry') from exc
-    if target not in targets or script.count(pin) != 1:
-        raise ValueError('Unknown candidate or stale bootstrap registry pin')
+    (stage / 'latest').write_text(json.dumps({
+        'tag_name': 'v0.0.0', 'draft': False, 'prerelease': False,
+        'assets': [{'name': archive.name, 'digest': 'sha256:' + digest}],
+    }))
     record = {'qualified': False, 'experimental': True, 'sha256': digest}
     registry = json.dumps({'schema': 1, 'targets': {target: record}}).encode()
     (stage / 'targets.json').write_bytes(registry)
-    script = script.replace(pin, hashlib.sha256(registry).hexdigest())
     if suffix == 'sh':
         # The production Linux x64 branch expects a qualified release.
         return 'curl() { cp "$STAGE/${4##*/}" "$6"; }\n' + script.replace(

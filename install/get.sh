@@ -34,23 +34,32 @@ main() {
     prefix="${HOME:?}/.local/opt/pi-aot"
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
-    src=https://raw.githubusercontent.com/teppyboy/pi-aot/e507322330af7db6ceaea84d6e0faf837446d0ec
-    url=https://github.com/teppyboy/pi-aot/releases/download/v0.1.1/pi-aot-$target.zip
+    curl --proto '=https' -fsSL https://api.github.com/repos/teppyboy/pi-aot/releases/latest -o "$tmp/latest"
+    tag=$(python3 -I -c '
+import json, re, sys
+release = json.load(open(sys.argv[1]))
+tag = release["tag_name"]
+if release["draft"] is not False or release["prerelease"] is not False or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+    sys.exit("Invalid stable release")
+print(tag)
+' "$tmp/latest")
+    src=https://raw.githubusercontent.com/teppyboy/pi-aot/$tag
+    url=https://github.com/teppyboy/pi-aot/releases/download/$tag/pi-aot-$target.zip
     mkdir "$tmp/install" "$tmp/release"
     for file in install/install.sh release/targets.json; do
         curl --proto '=https' -fsSL "$src/$file" -o "$tmp/$file"
     done
     (cd "$tmp" && python3 -I -c '
-import hashlib, pathlib, sys
-for line in sys.stdin:
-    expected, file = line.split()
-    if hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest() != expected:
-        sys.exit(f"Checksum mismatch: {file}")
-' <<'HASHES'
-2b5a5591849523ffa66d17d053cb8ad3250cde600d620fd477d6d1811e52be77  install/install.sh
-a4b33d9105731cc89f433a350035c6fdf004401252eedefda284752da549acef  release/targets.json
-HASHES
-    )
+import hashlib, json, pathlib, re, sys
+if hashlib.sha256(pathlib.Path("install/install.sh").read_bytes()).hexdigest() != "2b5a5591849523ffa66d17d053cb8ad3250cde600d620fd477d6d1811e52be77":
+    sys.exit("Checksum mismatch: install/install.sh")
+target = sys.argv[1]
+assets = json.loads(pathlib.Path("latest").read_bytes())["assets"]
+digest, = [a["digest"] for a in assets if a["name"] == f"pi-aot-{target}.zip"]
+expected = json.loads(pathlib.Path("release/targets.json").read_bytes())["targets"][target]["sha256"]
+if not re.fullmatch(r"[a-f0-9]{64}", expected) or digest != "sha256:" + expected:
+    sys.exit("Release asset does not match registry")
+' "$target")
     for asset in "$url" "$url.sha256"; do
         curl --proto '=https' -fsSL "$asset" -o "$tmp/${asset##*/}"
     done

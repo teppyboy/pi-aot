@@ -159,7 +159,7 @@ class WindowsContractTests(unittest.TestCase):
     @unittest.skipUnless(WINDOWS_HOST, SKIP_WINDOWS)
     def test_bootstrap_path_entries(self):
         script = SCRIPT.with_name('get.ps1').read_text(encoding='utf-8')
-        helper = script[script.index('function Add-BinPath'):script.index('    $src =')]
+        helper = script[script.index('function Add-BinPath'):script.index('    $release =')]
         checks = r'''
 $bin = 'C:\Local Apps\bin'
 $env:SYNTHETIC_ROOT = 'C:\Local Apps'

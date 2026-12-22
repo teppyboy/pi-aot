@@ -20,8 +20,13 @@
         return $value + $bin
     }
 
-    $src = 'https://raw.githubusercontent.com/teppyboy/pi-aot/e507322330af7db6ceaea84d6e0faf837446d0ec'
-    $url = "https://github.com/teppyboy/pi-aot/releases/download/v0.1.1/pi-aot-$target.zip"
+    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/teppyboy/pi-aot/releases/latest'
+    $tag = $release.tag_name
+    if ($release.draft -ne $false -or $release.prerelease -ne $false -or $tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') {
+        throw 'Invalid stable release.'
+    }
+    $src = "https://raw.githubusercontent.com/teppyboy/pi-aot/$tag"
+    $url = "https://github.com/teppyboy/pi-aot/releases/download/$tag/pi-aot-$target.zip"
     $prefix = Join-Path $env:LOCALAPPDATA 'Programs\pi-aot'
     $bin = Join-Path $prefix 'bin'
     if ($bin.Contains(';')) { throw 'Cannot add a directory containing ; to PATH.' }
@@ -29,16 +34,16 @@
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         New-Item -ItemType Directory -Path "$tmp\install", "$tmp\release" | Out-Null
-        $pins = @{
-            'install/install.ps1' = '66a1abaa76878be052975c66bb6fb80142b1da01cdb1c81efef602bd2f276b46'
-            'release/targets.json' = 'a4b33d9105731cc89f433a350035c6fdf004401252eedefda284752da549acef'
+        foreach ($file in 'install/install.ps1', 'release/targets.json') {
+            Invoke-WebRequest -UseBasicParsing -Uri "$src/$file" -OutFile (Join-Path $tmp $file)
         }
-        foreach ($file in $pins.Keys) {
-            $path = Join-Path $tmp $file
-            Invoke-WebRequest -UseBasicParsing -Uri "$src/$file" -OutFile $path
-            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $pins[$file]) {
-                throw "Checksum mismatch: $file"
-            }
+        if ((Get-FileHash -LiteralPath "$tmp\install\install.ps1" -Algorithm SHA256).Hash -ne '66a1abaa76878be052975c66bb6fb80142b1da01cdb1c81efef602bd2f276b46') {
+            throw 'Checksum mismatch: install/install.ps1'
+        }
+        $expected = (Get-Content -Raw -LiteralPath "$tmp\release\targets.json" | ConvertFrom-Json).targets.$target.sha256
+        $zip = @($release.assets | Where-Object { $_.name -ceq "pi-aot-$target.zip" })
+        if ($zip.Count -ne 1 -or $expected -cnotmatch '\A[0-9a-f]{64}\z' -or $zip[0].digest -cne "sha256:$expected") {
+            throw 'Release asset does not match registry.'
         }
         foreach ($asset in $url, "$url.sha256") {
             Invoke-WebRequest -UseBasicParsing -Uri $asset -OutFile (Join-Path $tmp ($asset.Split('/')[-1]))

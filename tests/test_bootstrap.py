@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -9,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        targets = json.loads((ROOT / 'release/targets.json').read_bytes())['targets']
+        self.latest = json.dumps({'tag_name': 'v12.34.56', 'draft': False, 'prerelease': False,
+            'assets': [{'name': f'pi-aot-{target}.zip', 'digest': 'sha256:' + record['sha256']}
+                       for target, record in targets.items()]})
     @unittest.skipUnless(os.name == 'posix', 'requires sh')
     def test_unix_downloads(self):
         script = (ROOT / 'install/get.sh').read_text()
@@ -16,7 +22,8 @@ class BootstrapTests(unittest.TestCase):
 uname() { case "$1" in -s) echo "$OS" ;; -m) echo "$MACHINE" ;; esac; }
 curl() {
     case "$4" in
-        */install/install.sh|*/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
+        */releases/latest) printf '%s' "$LATEST" > "$6" ;;
+        */v12.34.56/install/install.sh|*/v12.34.56/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
         *) echo "$4"; return 1 ;;
     esac
 }
@@ -34,10 +41,10 @@ curl() {
                         tty.write_text(answer + '\n')
                     result = subprocess.run(
                         ['sh'], input=mocks + script.replace('/dev/tty', str(tty)),
-                        cwd=ROOT, env={'HOME': home, 'OS': system, 'MACHINE': machine,
+                        cwd=ROOT, env={'HOME': home, 'OS': system, 'MACHINE': machine, 'LATEST': self.latest,
                                        'PATH': os.environ['PATH']}, capture_output=True, text=True)
                     if target == 'linux-x64' or answer == 'y':
-                        self.assertIn(f'/pi-aot-{target}.zip', result.stdout, result.stderr)
+                        self.assertIn(f'/download/v12.34.56/pi-aot-{target}.zip', result.stdout, result.stderr)
                     else:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertEqual(result.stdout, '')
@@ -49,7 +56,8 @@ curl() {
 uname() { case "$1" in -s) echo "$OS" ;; -m) echo x86_64 ;; esac; }
 curl() {
     case "$4" in
-        */install/install.sh|*/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
+        */releases/latest) printf '%s' "$LATEST" > "$6" ;;
+        */v12.34.56/install/install.sh|*/v12.34.56/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
         *) : ;;
     esac
 }
@@ -66,7 +74,7 @@ sh() { return "$STATUS"; }
                 rc = home / file
                 if shell != 'fish':
                     rc.write_text('# keep')
-                env = {'HOME': str(home), 'SHELL': '/bin/' + shell, 'OS': system,
+                env = {'HOME': str(home), 'SHELL': '/bin/' + shell, 'LATEST': self.latest, 'OS': system,
                        'PATH': os.environ['PATH']}
                 for status in (1, 0, 0):
                     result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,
@@ -88,6 +96,29 @@ sh() { return "$STATUS"; }
                                                     'sh', str(rc)], env=env, text=True)
                     self.assertEqual(path, f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
 
+    @unittest.skipUnless(os.name == 'posix', 'requires sh')
+    def test_reject_wrong_release_before_archive_download(self):
+        script = (ROOT / 'install/get.sh').read_text()
+        mocks = '''
+uname() { case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
+curl() {
+    case "$4" in
+        */releases/latest) printf '%s' "$LATEST" > "$6" ;;
+        */install/install.sh|*/release/targets.json) cp "${6#"$tmp/"}" "$6" ;;
+        *) echo download; return 1 ;;
+    esac
+}
+'''
+        for change in ({'draft': True}, {'prerelease': True}, {'tag_name': '../main'},
+                       {'assets': [{'name': 'pi-aot-linux-x64.zip', 'digest': 'sha256:' + '0' * 64}]}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as home:
+                latest = json.dumps({**json.loads(self.latest), **change})
+                result = subprocess.run(['sh'], input=mocks + script, cwd=ROOT, text=True,
+                                        env={'HOME': home, 'PATH': os.environ['PATH'], 'LATEST': latest},
+                                        capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
     def test_release_scripts_and_checksum_pins(self):
         guide = (ROOT / 'README.md').read_text(encoding='utf-8')
         allowed = (ROOT / 'release/allowlist.txt').read_text().splitlines()
@@ -96,6 +127,7 @@ sh() { return "$STATUS"; }
             self.assertIn(script, allowed)
             self.assertIn(f'raw.githubusercontent.com/teppyboy/pi-aot/main/{script}', guide)
             body = (ROOT / script).read_text(encoding='utf-8')
-            for file in (f'install/install.{suffix}', 'release/targets.json'):
-                data = (ROOT / file).read_bytes().replace(b'\r\n', b'\n')
-                self.assertIn(hashlib.sha256(data).hexdigest(), body)
+            data = (ROOT / f'install/install.{suffix}').read_bytes().replace(b'\r\n', b'\n')
+            self.assertIn(hashlib.sha256(data).hexdigest(), body)
+            self.assertIn('/releases/latest', body)
+            self.assertNotRegex(body, r'/download/v[0-9]')

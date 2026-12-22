@@ -25,7 +25,8 @@ class InstallCheck(unittest.TestCase):
         self.assertNotIn('::CurrentUser', script)
         self.assertIn(hashlib.sha256((stage / 'install.ps1').read_bytes()).hexdigest(), script)
         registry = (stage / 'targets.json').read_bytes()
-        self.assertIn(hashlib.sha256(registry).hexdigest(), script)
+        latest = json.loads((stage / 'latest').read_bytes())
+        self.assertEqual(latest['assets'][0]['digest'], 'sha256:' + 'a' * 64)
         self.assertEqual(json.loads(registry)['targets']['windows-x64'],
                          {'qualified': False, 'experimental': True, 'sha256': 'a' * 64})
 

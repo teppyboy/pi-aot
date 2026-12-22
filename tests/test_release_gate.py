@@ -1,0 +1,82 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import ci.candidate as candidate
+import ci.native_gate as native_gate
+
+
+class ReleaseGate(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sha = 'a' * 40
+        for target in candidate.TARGETS:
+            folder = self.root / ('tested-' + target)
+            folder.mkdir()
+            archive = folder / f'pi-aot-{target}.zip'
+            archive.write_bytes(target.encode())
+            digest = hashlib.sha256(target.encode()).hexdigest()
+            archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n')
+            (folder / 'receipt.json').write_text(json.dumps({
+                'revision': self.sha, 'target': target, 'sha256': digest}))
+
+    def test_requires_all_six_same_revision_and_exact_bytes(self):
+        self.assertEqual(set(native_gate.collect(self.root, self.sha)), set(candidate.TARGETS))
+        with self.assertRaises(ValueError):
+            native_gate.collect(self.root, 'b' * 40)
+        path = self.root / 'tested-windows-arm64/pi-aot-windows-arm64.zip'
+        path.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            native_gate.collect(self.root, self.sha)
+        path.unlink()
+        with self.assertRaises(OSError):
+            native_gate.collect(self.root, self.sha)
+
+    def test_local_host_refused(self):
+        with patch.dict('os.environ', {}, clear=True), self.assertRaises(RuntimeError):
+            native_gate.run()
+
+    def test_promotion_needs_gate_and_all_registry_pins(self):
+        from test_qualify import make_record
+
+        digests = native_gate.collect(self.root, self.sha)
+        target = 'linux-x64'
+        archive = self.root / 'tested-linux-x64/pi-aot-linux-x64.zip'
+        registry = self.root / 'release/targets.json'
+        registry.parent.mkdir()
+        targets = {t: {'sha256': h} for t, h in digests.items()}
+        targets[target].update(qualified=True, revision=self.sha)
+        registry.write_text(json.dumps({'schema': 1, 'targets': targets}))
+        record = make_record()
+        record['evidence'] = {'revision': self.sha}
+        record['artifact']['sha256'] = record['acceptance']['artifactSha256'] = digests[target]
+        for row in record['gate']['rows']:
+            if row['variant'] != 'node':
+                row['artifact'] = digests[target]
+        self.assertFalse(candidate.can_promote(target, record, self.root, archive))
+        (self.root / 'native-gate.json').write_text(json.dumps({'revision': self.sha, 'archives': digests}))
+        self.assertTrue(candidate.can_promote(target, record, self.root, archive))
+        targets['windows-x64']['sha256'] = '0' * 64
+        registry.write_text(json.dumps({'schema': 1, 'targets': targets}))
+        self.assertFalse(candidate.can_promote(target, record, self.root, archive))
+
+    def test_no_evidence_no_promotion(self):
+        self.assertNotEqual(candidate.promote('linux-x64'), 0)
+
+    def test_workflow_blocks_partial_matrix(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        check = (workflows / 'check.yml').read_text()
+        native = (workflows / 'experimental.yml').read_text()
+        self.assertIn('needs: [check, validate, runtime]', check)
+        self.assertIn('uses: ./.github/workflows/experimental.yml', check)
+        self.assertIn('workflow_call:', native)
+        self.assertNotIn('continue-on-error', native + check)
+        self.assertIn('fail-fast: false', native)
+        for target in candidate.TARGETS:
+            self.assertEqual(native.count('target: ' + target + ','), 1)
+        self.assertLess(native.index('python -m ci.native_gate'), native.index('name: tested-'))

@@ -1,0 +1,95 @@
+"""Run the shipped manager on an ephemeral native host; never grant qualification."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from ci.check import TARGETS, current_target
+from ci.install_check import install
+from ci.lifecycle import verify_lifecycle
+from ci.managed import provision
+from ci.native_session import verify_session
+from release.host_check import inspect_archive
+
+
+def _read(path):
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'Cannot read native evidence: {path.name}') from exc
+
+
+def collect(root, revision):
+    if not re.fullmatch('[a-f0-9]{40}', revision):
+        raise ValueError('invalid build revision')
+    digests = {}
+    for target in TARGETS:
+        folder = root / ('tested-' + target)
+        archive = folder / f'pi-aot-{target}.zip'
+        with archive.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        receipt = _read(folder / 'receipt.json')
+        if receipt != {'revision': revision, 'target': target, 'sha256': digest}:
+            raise ValueError(f'{target}: missing or mismatched native test receipt')
+        if archive.with_suffix('.zip.sha256').read_text() != f'{digest}  {archive.name}\n':
+            raise ValueError(f'{target}: incorrect checksum file')
+        digests[target] = digest
+    return digests
+
+
+def run():
+    if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise RuntimeError('requires a disposable GitHub-hosted runner')
+    target = os.environ['TARGET']
+    if current_target() != target or target not in TARGETS:
+        raise RuntimeError('incorrect native runner')
+    temp = Path(os.environ['RUNNER_TEMP']).resolve()
+    out = temp / 'candidate'
+    dist = out / 'checkout/dist'
+    archive = dist / f'pi-aot-{target}.zip'
+    digest = _read(out / 'evidence.json')['artifact']['sha256']
+    if inspect_archive(archive, digest) != target:
+        raise RuntimeError('incorrect candidate')
+    with tempfile.TemporaryDirectory(dir=temp, prefix='native ') as workspace:
+        root = Path(workspace)
+        home, agent = root / 'home', root / 'agent'
+        home.mkdir()
+        agent.mkdir()
+        keys = ('PATH', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR', 'PROCESSOR_ARCHITECTURE',
+                'PROCESSOR_ARCHITEW6432', 'PROGRAMFILES', 'PROGRAMDATA', 'PSMODULEPATH',
+                'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT')
+        env = {k: os.environ[k] for k in keys if k in os.environ}
+        env.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home / 'Local'),
+                   APPDATA=str(home / 'Roaming'), TMP=str(root), TEMP=str(root), TMPDIR=str(root),
+                   PI_CODING_AGENT_DIR=str(agent), PI_AOT_HOME=str(root / 'state'),
+                   PI_SKIP_VERSION_CHECK='1', PYTHONUTF8='1', GIT_TERMINAL_PROMPT='0')
+        if sys.platform == 'linux':
+            # The already-running systemd user manager must see the same unit directory.
+            env['XDG_CONFIG_HOME'] = str(Path.home() / '.config')
+        print('Provision Pi and bootstrap candidate', flush=True)
+        official = provision(root / 'managed', env)
+        manager = install(archive, digest, root / 'bootstrap', env)
+        print('Check setup help and first activation', flush=True)
+        help_text = subprocess.check_output([manager, 'setup', '--help'], cwd=root, env=env, timeout=15)
+        state = Path(env['PI_AOT_HOME'])
+        if b'Usage:' not in help_text or state.exists():
+            raise RuntimeError('setup help performed work or returned no usage')
+        subprocess.run([manager, 'setup'], cwd=root, env=env, check=True, timeout=900,
+                       stdin=subprocess.DEVNULL)
+        active, = (state / 'profiles').glob('*/active.json')
+        if not _read(active)['current'] or not (state / 'scheduler/ownership.json').is_file():
+            raise RuntimeError('setup did not activate Pi or register the scheduler')
+        print('Check 25 extensions, RPC, streaming and tool execution', flush=True)
+        verify_session(manager, official, agent, env, root / 'session')
+        print('Check package updates, rollback, rebuild and uninstall', flush=True)
+        verify_lifecycle(manager, official, agent, env, root / 'lifecycle')
+    (dist / 'receipt.json').write_text(json.dumps({
+        'revision': os.environ['GITHUB_SHA'], 'target': target, 'sha256': digest}))
+
+
+if __name__ == '__main__':
+    run()

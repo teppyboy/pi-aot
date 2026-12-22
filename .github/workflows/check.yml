@@ -2,6 +2,7 @@ name: check
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -74,3 +75,45 @@ jobs:
           else
             python3 -m unittest discover -s tests -p test_unix.py -v
           fi
+  runtime:
+    uses: ./.github/workflows/experimental.yml
+  release-gate:
+    needs: [check, validate, runtime]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Reject failed, skipped or cancelled jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os
+          results = json.loads(os.environ['RESULTS'])
+          passed = {k for k,v in results.items() if v['result'] == 'success'}
+          if passed != {'check', 'validate', 'runtime'}:
+              raise SystemExit('Release blocked by incomplete checks')
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: tested-*
+          path: tested
+      - name: Verify tested archives for this commit
+        shell: python
+        env:
+          PYTHONPATH: .
+        run: |
+          import json, os, pathlib
+          from ci.native_gate import collect
+          sha = os.environ['GITHUB_SHA']
+          archives = collect(pathlib.Path('tested'), sha)
+          report = {'revision': sha, 'archives': archives}
+          path = pathlib.Path('tested/native-gate.json')
+          path.write_text(json.dumps(report))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: tested/
+          if-no-files-found: error
+          retention-days: 14

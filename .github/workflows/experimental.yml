@@ -1,7 +1,6 @@
-name: Build standalone archives
+name: Native acceptance
 on:
-  push:
-    branches: [build/v011]
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -26,18 +25,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: linux-x64, runner: ubuntu-24.04, triple: x86_64-unknown-linux-gnu}
-          - {target: linux-arm64, runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu}
-          - {target: darwin-x64, runner: macos-15-intel, triple: x86_64-apple-darwin}
-          - {target: darwin-arm64, runner: macos-15, triple: aarch64-apple-darwin}
-          - {target: windows-arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc}
-          - {target: windows-x64, runner: windows-2022, triple: x86_64-pc-windows-msvc}
+          - {target: linux-x64, runner: ubuntu-24.04,
+             triple: x86_64-unknown-linux-gnu}
+          - {target: linux-arm64, runner: ubuntu-24.04-arm,
+             triple: aarch64-unknown-linux-gnu}
+          - {target: darwin-x64, runner: macos-15-intel,
+             triple: x86_64-apple-darwin}
+          - {target: darwin-arm64, runner: macos-15,
+             triple: aarch64-apple-darwin}
+          - {target: windows-arm64, runner: windows-11-arm,
+             triple: aarch64-pc-windows-msvc}
+          - {target: windows-x64, runner: windows-2022,
+             triple: x86_64-pc-windows-msvc}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 75
     env:
       RUSTUP_TOOLCHAIN: 1.99.1-${{ matrix.triple }}
       TARGET: ${{ matrix.target }}
     steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
@@ -45,18 +52,26 @@ jobs:
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11.9'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.14.0'
+          architecture: >-
+            ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: adapter
           path: ${{ runner.temp }}/adapter
       - if: runner.os == 'Windows'
         run: '"CARGO_HOME=D:\cargo" >> $env:GITHUB_ENV'
-      - run: rustup toolchain install 1.99.1-${{ matrix.triple }} --profile minimal
+      - run: >-
+          rustup toolchain install 1.99.1-${{ matrix.triple }} --profile minimal
       - run: cargo fetch --locked --target ${{ matrix.triple }}
       - name: Package and smoke test
         shell: python
         run: |
-          import os, pathlib, subprocess
+          import os, pathlib, subprocess, tomllib
+          manifest = tomllib.loads(pathlib.Path('Cargo.toml').read_text())
+          version = manifest['package']['version']
           from ci.candidate import stage_candidate
           from ci.check import current_target
           from release.host_check import inspect_archive
@@ -65,28 +80,44 @@ jobs:
           assert current_target() == target
           temp = P(os.environ['RUNNER_TEMP'])
           adapter = temp / 'adapter/main.js'
-          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join('--remap-path-prefix='+str(p)+'=/build/'+label for p,label in [(P.home(),'toolchain'),(temp,'temp'),(P.cwd(),'source')])
+          paths = [(P.home(),'toolchain'), (temp,'temp'), (P.cwd(),'source')]
+          os.environ['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(
+              f'--remap-path-prefix={p}=/build/{label}' for p,label in paths)
           out = temp / 'candidate'
           evidence = stage_candidate(target, output_root=out, adapter=adapter)
           archive = out / 'checkout/dist' / ('pi-aot-'+target+'.zip')
           digest = evidence['artifact']['sha256']
           assert inspect_archive(archive, digest) == target
-          exe = out / 'checkout/bin' / ('pi-aot.exe' if os.name == 'nt' else 'pi-aot')
+          binary = 'pi-aot.exe' if os.name == 'nt' else 'pi-aot'
+          exe = out / 'checkout/bin' / binary
           env = os.environ.copy()
           for key in ['HOME','XDG_DATA_HOME','PI_AOT_HOME']:
               env.pop(key, None)
-          env.update(USERPROFILE=str(temp / 'profile'), LOCALAPPDATA=str(temp / 'local'))
+          env.update(USERPROFILE=str(temp / 'profile'),
+                     LOCALAPPDATA=str(temp / 'local'))
           for args in ([], ['--help'], ['--version'], ['--helop']):
-              result = subprocess.run([exe, *args], env=env, capture_output=True, text=True, timeout=15)
-              assert result.returncode == (2 if args == ['--helop'] else 0), result
-              assert ('--help' in result.stderr if args == ['--helop'] else '0.1.1' in result.stdout), result
+              result = subprocess.run([exe, *args], env=env,
+                  capture_output=True, text=True, timeout=15)
+              typo = args == ['--helop']
+              assert result.returncode == (2 if typo else 0), result
+              if typo:
+                  assert '--help' in result.stderr, result
+              else:
+                  assert version in result.stdout, result
           print(target, digest)
         env:
           PYTHONPATH: .
           PYTHONUTF8: '1'
+      - name: Run native setup, RPC and lifecycle
+        run: python -m ci.native_gate
+        env:
+          PYTHONUTF8: '1'
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ matrix.target }}
-          path: ${{ runner.temp }}/candidate/checkout/dist/pi-aot-*.zip*
+          name: tested-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/candidate/checkout/dist/pi-aot-*.zip*
+            ${{ runner.temp }}/candidate/checkout/dist/receipt.json
           if-no-files-found: error
           retention-days: 3

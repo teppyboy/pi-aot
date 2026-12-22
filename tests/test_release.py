@@ -82,8 +82,7 @@ class ReleaseContractTests(unittest.TestCase):
             for digest in ("0" * 64, record["artifact"]["sha256"]):
                 entry = {"qualified": True, "sha256": digest}
                 registry.write_text(json.dumps({"schema": 1, "targets": {"linux-x64": entry}}))
-                self.assertEqual(module.can_promote("linux-x64", record, root=root),
-                                 digest == record["artifact"]["sha256"])
+                self.assertFalse(module.can_promote("linux-x64", record, root=root))
             cases = [
                 ("synthetic", lambda item: item.update(synthetic=True)),
                 ("missing worker", lambda item: item["workers"].pop("codemode")),
@@ -140,7 +139,8 @@ class ReleaseContractTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, lowered)
         self.assertRegex(text, r"(?m)^  synthetic:\s*$")
-        self.assertRegex(text, r"(?m)^  real-host:\s*$")
+        self.assertNotIn("self-hosted", text)
+        self.assertNotIn("--promote", text)
         self.assertIn("runs-on: ubuntu-24.04", text)
         pythons = re.findall(r"python3?\s+ci/candidate\.py\s+linux-x64", text)
         self.assertGreaterEqual(len(pythons), 1)

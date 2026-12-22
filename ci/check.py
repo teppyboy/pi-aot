@@ -38,7 +38,7 @@ def validate_workflow(text: str) -> list[str]:
     findings = []
     for match in re.finditer(r"uses:\s*(\S+)", text):
         ref = match.group(1).strip("\"'")
-        if not PINNED_ACTION.match(ref):
+        if ref != "./.github/workflows/experimental.yml" and not PINNED_ACTION.match(ref):
             findings.append(f"unpinned action: {ref}")
     if "pull_request:" not in text:
         findings.append("missing pull_request trigger")

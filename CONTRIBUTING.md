@@ -92,6 +92,29 @@ Linux results, CI matrix checks or a successful interactive launch as evidence.
 
 ## Release and publication
 
+Use only the `release-candidate-<commit>` artifact from a successful
+`release-gate` job in this repository's trusted push run. It contains the six
+ZIPs, checksums, per-target receipts and `native-gate.json`. Individual matrix
+artifacts are diagnostic only. Never use a pull request artifact for release.
+The gate rejects skipped, cancelled or failed jobs and mismatched archives.
+It does not publish, grant qualification or prevent manual GitHub uploads.
+
+Each hosted runner provisions the pinned Pi npm archive in a disposable
+managed layout. It tests the bootstrap with local assets, PATH persistence
+(a substitute user registry on Windows), setup, scheduler registration,
+the reviewed 25-extension corpus, local RPC and tool execution, Git updates,
+rollback, rebuild and uninstall. This does not test the public download URLs
+or the upstream installer. Do not run this destructive suite on a workstation.
+The manual candidate workflow only stages synthetic tests.
+
+After the separate qualification and registry review, extract the bundle
+outside the checkout and check the exact binary before tagging:
+
+```sh
+python3 ci/candidate.py linux-x64 --promote --record <record.json> \
+  --archive <bundle>/tested-linux-x64/pi-aot-linux-x64.zip
+```
+
 Development tasks do not push, tag, publish, install a service, modify PATH or
 run a release. Release candidates come from a clean checkout, pass the privacy,
 license and history audits in [docs/publication-audit.md](docs/publication-audit.md),

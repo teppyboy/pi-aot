@@ -72,14 +72,30 @@ def _promotion_block_reason(target, record, root, archive):
         return "qualification evidence target mismatch"
     if entry.get("sha256") != record["artifact"]["sha256"]:
         return "qualification evidence does not match the registered archive"
-    if archive is not None:
-        try:
-            digest = _sha256_file(archive)
-        except OSError:
-            return "artifact archive is unreadable"
-        artifact = record.get("artifact")
-        if not isinstance(artifact, dict) or artifact.get("sha256") != digest:
-            return "artifact digest does not match qualification evidence"
+    if archive is None:
+        return "tested release candidate archive required"
+    from ci.native_gate import collect
+
+    archive = Path(archive)
+    revision = entry.get("revision")
+    evidence = record.get("evidence")
+    if not isinstance(evidence, dict) or not revision or evidence.get("revision") != revision:
+        return "qualification revision mismatch"
+    bundle = archive.parent.parent
+    expected = bundle / f"tested-{target}" / f"pi-aot-{target}.zip"
+    if archive != expected:
+        return "expected archive from the release-gate bundle"
+    try:
+        report = json.loads((bundle / "native-gate.json").read_bytes())
+        digests = collect(bundle, revision)
+    except (OSError, TypeError, ValueError):
+        return "missing or invalid six-target native results"
+    if report != {"revision": revision, "archives": digests}:
+        return "native results do not match the release gate"
+    registry = _read_registry(root)
+    if any(not isinstance(registry.get(t), dict) or registry[t].get("sha256") != digest
+           for t, digest in digests.items()):
+        return "tested archives do not match the registered release"
     return None
 
 
@@ -334,9 +350,12 @@ def main(argv=None):
     parser.add_argument("target")
     parser.add_argument("--promote", action="store_true")
     parser.add_argument("--record", type=Path, default=None)
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args(argv)
     if args.promote:
-        return promote(args.target, record_path=args.record)
+        return promote(args.target, record_path=args.record, archive=args.archive)
+    if args.archive is not None:
+        parser.error("--archive requires --promote")
     if args.record is not None:
         print("--record requires --promote", file=sys.stderr)
         return 2

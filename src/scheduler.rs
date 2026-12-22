@@ -463,7 +463,7 @@ fn configure_with<B: Backend>(
             Ok(meta)
                 if meta.is_file()
                     && ownership.is_some()
-                    && fs::read(&file.path).is_ok_and(|bytes| bytes == file.bytes(platform)) => {}
+                    && fs::read(&file.path).is_ok_and(|bytes| file.bytes(platform) == bytes) => {}
             _ => {
                 return Err(unavailable(
                     platform.as_str(),
@@ -487,7 +487,7 @@ fn configure_with<B: Backend>(
             .and_then(|()| backend.install(&set));
         if let Err(cause) = install {
             for file in created {
-                if fs::read(&file.path).is_ok_and(|bytes| bytes == file.bytes(platform)) {
+                if fs::read(&file.path).is_ok_and(|bytes| file.bytes(platform) == bytes) {
                     fs::remove_file(&file.path)
                         .map_err(|err| unavailable(platform.as_str(), err.to_string()))?;
                 }

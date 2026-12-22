@@ -32,17 +32,3 @@ jobs:
         env:
           PI_AOT_CANDIDATE_OUT: ${{ runner.temp }}/pi-aot-candidate-private
         run: python3 ci/candidate.py linux-x64
-  real-host:
-    runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-python@v5.3.0
-        with:
-          python-version: "3.11.9"
-      - name: Verify native host target
-        run: python3 ci/check.py --target linux-x64
-      - name: Check real-host qualification gate
-        run: python3 ci/candidate.py linux-x64 --promote

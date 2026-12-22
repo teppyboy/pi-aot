@@ -27,6 +27,8 @@ import support
 from support import sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from benchmark.native import managed_package  # noqa: E402
 
 _package_spec = importlib.util.spec_from_file_location(
     "pi_aot_package", ROOT / "release" / "package.py"
@@ -342,9 +344,12 @@ class DeliveryContractTests(unittest.TestCase):
             with self.assertRaises(AcceptanceError):
                 _stage_managed_release(s, s.install_root)
             source = s.root / "source"
-            modules = source / "releases/1.10.0/node_modules"
+            modules = source / "releases/1.11.2/node_modules"
             core = modules / "@earendil-works/pi-coding-agent/dist/core"
             (core / "extensions").mkdir(parents=True)
+            (source / "current-version").write_text("1.11.2\n")
+            (core.parents[1] / "package.json").write_text(
+                '{"name":"@earendil-works/pi-coding-agent","version":"1.11.2"}')
             (core / "extensions/loader.js").touch()
             (core / "resource-loader.js").touch()
             (modules / ".bin").mkdir()
@@ -429,6 +434,9 @@ class DeliveryContractTests(unittest.TestCase):
             managed = root / "managed"
             core = managed / "releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist/core"
             (core / "extensions").mkdir(parents=True)
+            (managed / "current-version").write_text("1.10.0\n")
+            (core.parents[1] / "package.json").write_text(
+                '{"name":"@earendil-works/pi-coding-agent","version":"1.10.0"}')
             (core / "extensions/loader.js").touch()
             (core / "resource-loader.js").touch()
             dist = root / "dist"
@@ -703,7 +711,7 @@ def _check_file(raw, label, reasons, executable=False):
 
 def _managed_digest(root):
     try:
-        return support.tree_digest(root / "releases/1.10.0/node_modules")
+        return support.tree_digest(_managed_modules(root))
     except ValueError as exc:
         raise AcceptanceError(str(exc)) from exc
 
@@ -723,7 +731,6 @@ def _verify_inputs(plan, env, managed, workspace, reasons):
     plan["managed_root"] = root
     pins = plan["pins"] = {}
     pins["MANAGED"] = _managed_digest(root)
-    _managed_modules(root)
     for key, field in (("BUN", "compiler_sha256"), ("ADAPTER", "adapter_sha256")):
         if field in plan:
             pins[key] = plan[field]
@@ -1102,24 +1109,32 @@ def _install_manager(manager, plan, workspace, registry, version):
 
 
 def _managed_modules(root):
-    modules = root / "releases/1.10.0/node_modules"
-    package = modules / "@earendil-works/pi-coding-agent/dist/core"
+    try:
+        _, pi = managed_package(root)
+    except (OSError, ValueError) as exc:
+        raise AcceptanceError(str(exc)) from exc
+    modules = pi.parents[1]
+    package = pi / "dist/core"
     if not all((package / name).is_file() for name in
                ("extensions/loader.js", "resource-loader.js")):
-        raise AcceptanceError("disposable managed Pi 1.10.0 release with both loaders required")
+        raise AcceptanceError("disposable managed Pi release with both loaders required")
     return modules
 
 
 def _stage_managed_release(s, root, expected_digest=None):
     source = _managed_modules(root)
-    target = s.releases / "1.10.0/node_modules"
+    version = source.parent.name
+    target = s.releases / version / "node_modules"
     if source.resolve() == target.resolve():
         raise AcceptanceError("managed source must be separate from sandbox")
     # Keep the sandbox update recorder, never run a real upstream self-update.
     recorder = target / ".bin/pi"
-    script = recorder.read_bytes()
-    shutil.rmtree(target)
+    original = s.package_root.parents[1]
+    script = (original / ".bin/pi").read_bytes()
+    shutil.rmtree(original)
     shutil.copytree(source, target, symlinks=True)
+    s.current_version.write_text(version + "\n")
+    s.pi_version, s.package_root = managed_package(s.install_root)
     if expected_digest and _managed_digest(s.install_root) != expected_digest:
         raise AcceptanceError("managed release changed after verification")
     if recorder.parent.is_symlink():

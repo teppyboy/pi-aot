@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from benchmark.native import prepare
+from benchmark.native import managed_package, prepare
 
 
 @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x64 only')
@@ -65,6 +65,22 @@ class NativeInputs(unittest.TestCase):
         launcher = Path(result['launcher'])
         self.assertEqual(launcher.read_bytes(), (self.root / 'node').read_bytes())
         self.assertEqual((launcher.parent / 'adapter/main.js').read_text(), 'fixture')
+
+    def test_version_must_match_package_before_probes(self):
+        marker = self.install / 'current-version'
+        for invalid in ('../1.10.0', str(self.root), 'latest', '1.10.0/..'):
+            marker.write_text(invalid)
+            with self.assertRaisesRegex(ValueError, 'invalid managed Pi version'):
+                managed_package(self.install)
+        marker.write_text('1.11.0\n')
+        release = self.install / 'releases/1.11.0'
+        self.package.parents[2].rename(release)
+        self.reject()
+        package = release / 'node_modules/@earendil-works/pi-coding-agent'
+        (package / 'package.json').write_text(json.dumps({
+            'name': '@earendil-works/pi-coding-agent', 'version': '1.11.0',
+        }))
+        self.assertEqual(managed_package(self.install), ('1.11.0', package))
 
     def test_reject_before_probes(self):
         for changes in ({'sha256': '0' * 64}, {'compilerSha256': '0' * 64},

@@ -21,6 +21,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmark.gate import evaluate
+from benchmark.native import valid_version
 from release.qualify import has_synthetic_data
 
 TARGETS = {
@@ -129,8 +130,8 @@ def assemble(root: Path) -> dict:
     if host.get("os") != os_name or host.get("arch") != arch:
         raise ValueError("host does not match target platform")
     pi = _dict(manifest.get("pi"), "pi")
-    if pi.get("layout") != "managed" or pi.get("version") != "1.10.0":
-        raise ValueError("pi must be the managed 1.10.0 layout")
+    if pi.get("layout") != "managed" or not valid_version(pi.get("version")):
+        raise ValueError("pi must be the managed layout with a stable version")
     compiler = _dict(manifest.get("compiler"), "compiler")
     compiler_sha = _sha(compiler.get("digest"), "compiler digest")
 
@@ -292,7 +293,7 @@ def assemble(root: Path) -> dict:
         "target": target,
         "synthetic": False,
         "host": {"os": os_name, "arch": arch},
-        "pi": {"layout": "managed", "version": "1.10.0"},
+        "pi": {"layout": "managed", "version": pi["version"]},
         "compiler": {"digest": compiler_sha},
         "artifact": {
             "target": target,

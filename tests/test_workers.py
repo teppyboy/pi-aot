@@ -19,6 +19,9 @@ import support
 from support import PI_VERSION, sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from benchmark.native import managed_package  # noqa: E402
+
 DEFAULT_LAUNCHER = ROOT / "target" / "release" / "pi-aot"
 BLOCKED_EXIT = 77
 # oven-sh/bun Canary asset 914602274, bun-linux-x64.zip SHA-256:
@@ -187,23 +190,10 @@ def preflight(
             raise AcceptanceBlocked(
                 f"managed Pi prerequisite is incomplete; missing {marker}"
             )
-    version = (managed / "current-version").read_text(encoding="utf-8").strip()
-    if version != PI_VERSION:
-        raise AcceptanceBlocked(
-            f"managed Pi version {version!r} is unsupported; expected {PI_VERSION!r}"
-        )
-    package_root = (
-        managed
-        / "releases"
-        / PI_VERSION
-        / "node_modules"
-        / "@earendil-works"
-        / "pi-coding-agent"
-    )
-    if not package_root.is_dir():
-        raise AcceptanceBlocked(
-            f"managed Pi package prerequisite is missing: {package_root}"
-        )
+    try:
+        _, package_root = managed_package(managed.absolute())
+    except (OSError, ValueError) as exc:
+        raise AcceptanceBlocked(str(exc)) from exc
     if not os.access(managed / "bin" / "pi", os.X_OK):
         raise AcceptanceBlocked(f"managed Pi launcher is not executable: {managed / 'bin' / 'pi'}")
     return Prerequisites(
@@ -739,6 +729,7 @@ def _verify_worker_inputs(root, addon):
 def _install_actual_prereqs(s, prereq):
     shutil.rmtree(s.install_root, ignore_errors=True)
     shutil.copytree(prereq.managed_root, s.install_root, symlinks=True)
+    s.pi_version, s.package_root = managed_package(s.install_root)
     s.wrapper = s.install_root / "bin" / "pi"
     launcher = s.tools / "pi-aot"
     _copy_file(prereq.launcher, launcher, executable=True)
@@ -1222,7 +1213,7 @@ class WorkerPreflightTests(unittest.TestCase):
             / "@earendil-works"
             / "pi-coding-agent"
             / "package.json",
-            "{}\n",
+            json.dumps({"name": "@earendil-works/pi-coding-agent", "version": PI_VERSION}),
         )
         return launcher, adapter, bun, managed
 

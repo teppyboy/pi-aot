@@ -8,6 +8,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmark.gate import evaluate
+from benchmark.native import valid_version
 
 TARGETS = {
     "linux-x64": ("linux", "x64"),
@@ -82,7 +83,7 @@ def _check(record):
     if (
         not isinstance(pi, dict)
         or pi.get("layout") != "managed"
-        or pi.get("version") != "1.10.0"
+        or not valid_version(pi.get("version"))
     ):
         return False
     compiler = record.get("compiler")

@@ -94,14 +94,14 @@ def archive_bytes():
     return stream.getvalue()
 
 
-def build(root):
+def build(root, version=PI_VERSION):
     artifact_sha = write(
         root, f"artifacts/pi-aot-{TARGET}.zip", archive_bytes()
     )
     adapter_sha = write(root, "inputs/adapter-main.js", b"export const adapter = 1;\n")
-    pi_sha = write(root, "inputs/pi-package.json", b'{"version": "1.10.0"}\n')
+    pi_sha = write(root, "inputs/pi-package.json", json.dumps({"version": version}).encode())
     audit_sha = write(root, "audit.txt", b"publication audit approved\n")
-    rows = make_rows(artifact_sha)
+    rows = make_rows(artifact_sha, pi=version)
     raw_sha = write_rows(root, rows)
     manifest = {
         "schema": 1,
@@ -109,7 +109,7 @@ def build(root):
         "target": TARGET,
         "revision": REVISION,
         "host": {"os": "linux", "arch": "x64"},
-        "pi": {"layout": "managed", "version": PI_VERSION},
+        "pi": {"layout": "managed", "version": version},
         "compiler": {"digest": COMPILER_SHA},
         "artifact": {
             "target": TARGET,
@@ -153,10 +153,10 @@ def build(root):
 
 
 @contextmanager
-def run_dir():
+def run_dir(version=PI_VERSION):
     with tempfile.TemporaryDirectory(prefix="pi-aot-evidence-") as tmp:
         root = Path(tmp)
-        info = build(root)
+        info = build(root, version)
         yield root, info
 
 
@@ -226,6 +226,15 @@ class EvidenceContractTests(unittest.TestCase):
                 (root / "raw.jsonl").unlink()
                 with self.assertRaises(ValueError):
                     assemble(root)
+
+    def test_managed_version(self):
+        with run_dir("1.11.2") as (root, info):
+            record = assemble(root)
+            self.assertEqual(record["pi"], info["manifest"]["pi"])
+            self.assertTrue(qualify(record))
+        for version in ("../1.11.2", "latest"):
+            with run_dir(version) as (root, _), self.assertRaises(ValueError):
+                assemble(root)
 
     def test_contract(self):
         with run_dir() as (root, info):

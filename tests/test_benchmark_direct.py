@@ -42,7 +42,7 @@ class DirectEvidence(unittest.TestCase):
             for name in ('node', 'manager'):
                 (root / name).write_text(name)
             inputs = {
-                'upstream': tmp, 'node': str(root / 'node'), 'launcher': str(root / 'manager'),
+                'pi': '1.10.0', 'upstream': tmp, 'node': str(root / 'node'), 'launcher': str(root / 'manager'),
                 'compiler': 'compiler', 'compilerSha256': 'c' * 64, 'artifact': 'a' * 64,
                 'adapter': '1', 'bun': 'canary',
             }

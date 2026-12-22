@@ -42,17 +42,35 @@ def _check_elf(header):
         raise ValueError('expected x86-64 ELF executable')
 
 
-def _managed(install):
-    package = install / 'releases/1.10.0/node_modules' / _PACKAGE
-    version = install / 'current-version'
+def valid_version(value):
+    return isinstance(value, str) and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', value) is not None
+
+
+def _required(path):
+    if path.resolve() != path or not path.is_file() or not path.stat().st_size:
+        raise ValueError('missing or linked managed Pi input')
+
+
+def managed_package(install):
+    marker = install / 'current-version'
+    _required(marker)
+    version = marker.read_text(encoding='ascii').strip()
+    if not valid_version(version):
+        raise ValueError('invalid managed Pi version')
+    package = install / 'releases' / version / 'node_modules' / _PACKAGE
     manifest = package / 'package.json'
-    for path in (version, manifest, package / 'dist/bundle/cli.js', package / 'dist/bun/cli.js'):
-        if path.resolve() != path or not path.is_file() or not path.stat().st_size:
-            raise ValueError('missing or linked managed Pi input')
+    _required(manifest)
     info = _read_json(manifest)
-    if (version.read_text().strip() != '1.10.0' or not isinstance(info, dict)
-            or info.get('name') != _PACKAGE or info.get('version') != '1.10.0'):
-        raise ValueError('expected managed Pi 1.10.0')
+    if not isinstance(info, dict) or info.get('name') != _PACKAGE or info.get('version') != version:
+        raise ValueError('managed Pi package does not match current-version')
+    return version, package
+
+
+def _managed(install):
+    version, package = managed_package(install)
+    for path in (package / 'dist/bundle/cli.js', package / 'dist/bun/cli.js'):
+        _required(path)
+    return version
 
 
 def _unpack(archive, digest, stage):
@@ -88,7 +106,7 @@ def prepare(config: Path, root: Path) -> dict:
             raise ValueError(f'expected absolute unlinked {key} path')
         if key != 'upstream' and not path.is_file():
             raise ValueError(f'expected regular {key} file')
-    _managed(paths['upstream'])
+    pi = _managed(paths['upstream'])
     for key in ('node', 'compiler'):
         try:
             if not os.access(paths[key], os.X_OK):
@@ -127,5 +145,5 @@ def prepare(config: Path, root: Path) -> dict:
     return {
         'launcher': str(stage / 'pi-aot'), 'node': inputs['node'], 'upstream': inputs['upstream'],
         'compiler': inputs['compiler'], 'compilerSha256': inputs['compilerSha256'],
-        'artifact': inputs['sha256'], 'bun': revision, 'adapter': version,
+        'pi': pi, 'artifact': inputs['sha256'], 'bun': revision, 'adapter': version,
     }

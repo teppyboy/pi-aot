@@ -28,6 +28,7 @@ if __package__ in (None, ""):
 from benchmark import fixture, gate, measure, report
 from benchmark.gate import FIELDS, PHASES, VARIANTS
 from benchmark.measure import METADATA_FIELDS
+from benchmark.native import valid_version
 
 PHASE = "warm"
 ROUNDS = 2
@@ -115,7 +116,9 @@ def _load_benchmark_config() -> dict:
 
 def _native_config(inputs: dict, root: Path, fixture_root: Path) -> dict:
     install = Path(inputs["upstream"])
-    version = (install / "current-version").read_text().strip()
+    version = inputs["pi"]
+    if not valid_version(version) or (install / "current-version").read_text().strip() != version:
+        raise ValueError("managed Pi version changed after preparation")
     package = install / "releases" / version / "node_modules/@earendil-works/pi-coding-agent"
     cli = package / "dist/bundle/cli.js"
     # Rust resolves run through PATH. Only expose these two tools to the child.

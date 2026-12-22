@@ -323,7 +323,7 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
             _ => "compile",
         };
         let reason = failure.reason.replace('\\', "/");
-        let safe = match reason.strip_prefix("unsupported Pi 1.10.0 layout: missing ") {
+        let safe = match reason.strip_prefix("unsupported Pi layout: missing ") {
             Some(
                 "dist/bun/cli.js"
                 | "dist/extensions/codemode/worker.js"
@@ -382,7 +382,7 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
     if actual != expected {
         return Err(Error::new(
             "compile",
-            "adapter entrypoints do not match the 1.10.0 native invocation",
+            "adapter entrypoints do not match the native invocation",
         ));
     }
     Ok(())
@@ -574,15 +574,14 @@ exit 0
     #[test]
     fn global_failure_precedes_missing_cli_without_disclosing_adapter_text() {
         let stage = tempdir().unwrap();
-        let missing =
-            "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.js";
+        let missing = "unsupported Pi layout: missing dist/core/export-html/vendor/marked.js";
         for (phase, reason, expected_phase, expected_reason) in [
             ("stage", missing, "stage", missing),
             (
                 "stage",
-                "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.min.js",
+                "unsupported Pi layout: missing dist/core/export-html/vendor/marked.min.js",
                 "stage",
-                "unsupported Pi 1.10.0 layout: missing dist/core/export-html/vendor/marked.min.js",
+                "unsupported Pi layout: missing dist/core/export-html/vendor/marked.min.js",
             ),
             (
                 "patch",

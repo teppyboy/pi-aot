@@ -17,7 +17,7 @@ python3 benchmark/run.py --root <private-run-dir> --seeds 173 941 --native <conf
 
 Use six string fields. Supply absolute paths for `archive` (standalone
 candidate ZIP built from this checkout), `node` (trusted Node executable),
-`upstream` (disposable managed Pi 1.10.0 root containing `current-version`
+`upstream` (disposable managed Pi root matching the CI run containing `current-version`
 and `releases/`) and `compiler` (Bun Canary executable). Set `sha256` to the trusted
 archive digest and `compilerSha256` to the trusted compiler digest, each as
 64 lowercase hexadecimal characters. Never point this run at a live install

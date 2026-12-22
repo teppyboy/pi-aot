@@ -31,14 +31,13 @@ import {
   type Request,
 } from "./model";
 import { patch } from "./patch";
-import { stage } from "./stage";
+import { stage, validatePiPackage } from "./stage";
 
 declare const Bun: {
   resolveSync(specifier: string, parent: string): string;
 };
 
 const RESOURCE_LOADER_MARKER = "pi-aot resource origins v1";
-const SUPPORTED_PI_VERSION = "1.10.0";
 const SCRIPT_EXTENSIONS = new Set([
   ".js",
   ".mjs",
@@ -821,15 +820,7 @@ function isRecognizedStagedTree(stagePath: string): boolean {
   }
   if (names.some((name) => !allowed.has(name))) return false;
   try {
-    const manifest = JSON.parse(readFileSync(join(stagePath, "package.json"), "utf8")) as unknown;
-    if (
-      typeof manifest !== "object" ||
-      manifest === null ||
-      Array.isArray(manifest) ||
-      (manifest as { version?: unknown }).version !== SUPPORTED_PI_VERSION
-    ) {
-      return false;
-    }
+    validatePiPackage(stagePath);
     if (!statSync(join(stagePath, "dist", "bun", "cli.js")).isFile()) return false;
     if (!statSync(join(stagePath, "out", "package.json")).isFile()) return false;
   } catch {

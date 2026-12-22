@@ -88,9 +88,12 @@ def _promotion_block_reason(target, record, root, archive):
     try:
         report = json.loads((bundle / "native-gate.json").read_bytes())
         digests = collect(bundle, revision)
+        tested_pi = json.loads((archive.parent / 'pi.json').read_bytes())
+        if tested_pi['version'] != record['pi']['version']:
+            return "qualification used a different Pi version"
     except (OSError, TypeError, ValueError):
         return "missing or invalid six-target native results"
-    if report != {"revision": revision, "archives": digests}:
+    if report != {"revision": revision, "archives": digests, "pi": tested_pi}:
         return "native results do not match the release gate"
     registry = _read_registry(root)
     if any(not isinstance(registry.get(t), dict) or registry[t].get("sha256") != digest

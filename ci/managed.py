@@ -4,15 +4,54 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+from contextlib import contextmanager
+from http.client import HTTPSConnection
 from pathlib import Path
-from urllib.request import urlopen
 
-VERSION = '1.10.0'
-URL = f'https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-{VERSION}.tgz'
-# dist.integrity from the official npm version record, checked before npm sees the archive.
-SHA512 = b'9300XHCA+1ZeRH8QeDhA2JVKhDhRAtyUZ5/goIzDMy0dfmNH+K4/wtLZczrSy10KyULW3c2a6E8XLmHqr6rArg=='
+PACKAGE = '@earendil-works/pi-coding-agent'
+REGISTRY = 'https://registry.npmjs.org'
+
+
+@contextmanager
+def _fetch(path):
+    connection = HTTPSConnection('registry.npmjs.org', timeout=60)
+    try:
+        connection.request('GET', path)
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise RuntimeError(f'npm returned HTTP {response.status}')
+            yield response
+    finally:
+        connection.close()
+
+
+def validate(metadata):
+    try:
+        version = metadata['version']
+        dist = metadata['dist']
+        if (metadata['name'] != PACKAGE or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version)
+                or dist['tarball'] != f'{REGISTRY}/{PACKAGE}/-/pi-coding-agent-{version}.tgz'
+                or not re.fullmatch(r'sha512-[A-Za-z0-9+/]{86}==', dist['integrity'])):
+            raise ValueError('unexpected npm Pi metadata')
+        return version, dist['tarball'], base64.b64decode(dist['integrity'][7:], validate=True)
+    except (KeyError, TypeError) as exc:
+        raise ValueError('invalid npm Pi metadata') from exc
+
+
+def latest():
+    with _fetch('/@earendil-works%2fpi-coding-agent/latest') as response:
+        try:
+            metadata = json.load(response)
+        except ValueError as exc:
+            raise ValueError('invalid npm response') from exc
+    version, url, digest = validate(metadata)
+    print(f'Testing {PACKAGE}@latest: {version}')
+    return {'name': PACKAGE, 'version': version, 'dist': {
+        'tarball': url, 'integrity': 'sha512-' + base64.b64encode(digest).decode()}}
+
 
 UNIX = '''#!/bin/sh
 set -eu
@@ -42,7 +81,7 @@ process.exit(child.status ?? 1);
 '''
 
 
-def provision(root: Path, env: dict[str, str]) -> Path:
+def provision(root: Path, env: dict[str, str], metadata: dict) -> Path:
     if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise RuntimeError('managed Pi requires a GitHub-hosted runner')
     if not root.is_absolute() or root.is_symlink():
@@ -52,13 +91,14 @@ def provision(root: Path, env: dict[str, str]) -> Path:
         raise ValueError('expected an empty private directory')
 
     install = root / 'install'
-    release = install / 'releases' / VERSION
+    version, url, digest = validate(metadata)
+    release = install / 'releases' / version
     release.mkdir(parents=True)
     archive = root / 'pi.tgz'
-    with urlopen(URL, timeout=60) as response, archive.open('wb') as out:
+    with _fetch(url.removeprefix(REGISTRY)) as response, archive.open('wb') as out:
         shutil.copyfileobj(response, out)
     with archive.open('rb') as stream:
-        if hashlib.file_digest(stream, 'sha512').digest() != base64.b64decode(SHA512):
+        if hashlib.file_digest(stream, 'sha512').digest() != digest:
             raise ValueError('Pi archive integrity mismatch')
 
     windows = os.name == 'nt'
@@ -68,7 +108,11 @@ def provision(root: Path, env: dict[str, str]) -> Path:
                    cwd=release, env=env, check=True, timeout=600)
     name = 'pi.cmd' if windows else 'pi'
     shim = release / 'node_modules/.bin' / name
-    if not shim.is_file() or not os.access(shim, os.X_OK):
+    try:
+        executable = os.access(shim, os.X_OK)
+    except OSError as exc:
+        raise ValueError('cannot inspect npm Pi shim') from exc
+    if not shim.is_file() or not executable:
         raise ValueError('missing native npm Pi shim')
     wrapper = root / 'bin' / name
     wrapper.parent.mkdir()
@@ -78,14 +122,14 @@ def provision(root: Path, env: dict[str, str]) -> Path:
     else:
         wrapper.write_text(UNIX, encoding='ascii')
         wrapper.chmod(0o700)
-    (install / 'current-version').write_text(VERSION + '\n', encoding='ascii')
+    (install / 'current-version').write_text(version + '\n', encoding='ascii')
     marker = {'kind': 'pi-managed-install', 'schemaVersion': 1, 'layout': 'releases-v1',
               'entrypoint': {'type': 'script', 'path': str(wrapper)}}
     (install / 'managed-install.json').write_text(json.dumps(marker), encoding='utf-8')
     path = str(wrapper.parent) + os.pathsep + env['PATH']
     result = subprocess.run([str(wrapper), '--version'], cwd=root, env={**env, 'PATH': path},
                             check=True, stdout=subprocess.PIPE, text=True, timeout=60)
-    if result.stdout.strip() != VERSION:
+    if result.stdout.strip() != version:
         raise ValueError('unexpected managed Pi version')
     env['PATH'] = path
     return wrapper

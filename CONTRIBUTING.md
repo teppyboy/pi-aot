@@ -99,7 +99,8 @@ artifacts are diagnostic only. Never use a pull request artifact for release.
 The gate rejects skipped, cancelled or failed jobs and mismatched archives.
 It does not publish, grant qualification or prevent manual GitHub uploads.
 
-Each hosted runner provisions the pinned Pi npm archive in a disposable
+CI resolves the official npm `latest` tag once per run. All six runners verify
+the same tarball against npm's SHA-512 integrity value. Each uses a disposable
 managed layout. It tests the bootstrap with local assets, PATH persistence
 (a substitute user registry on Windows), setup, scheduler registration,
 the reviewed 25-extension corpus, local RPC and tool execution, Git updates,

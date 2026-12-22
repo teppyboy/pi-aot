@@ -18,6 +18,10 @@ class ReleaseGate(unittest.TestCase):
         for target in candidate.TARGETS:
             folder = self.root / ('tested-' + target)
             folder.mkdir()
+            (folder / 'pi.json').write_text(json.dumps({
+                'name': '@earendil-works/pi-coding-agent', 'version': '1.10.0',
+                'dist': {'integrity': 'sha512-' + 'A' * 86 + '==',
+                         'tarball': 'https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.10.0.tgz'}}))
             archive = folder / f'pi-aot-{target}.zip'
             archive.write_bytes(target.encode())
             digest = hashlib.sha256(target.encode()).hexdigest()
@@ -35,6 +39,11 @@ class ReleaseGate(unittest.TestCase):
             native_gate.collect(self.root, self.sha)
         path.unlink()
         with self.assertRaises(OSError):
+            native_gate.collect(self.root, self.sha)
+
+    def test_mixed_pi_archives_rejected(self):
+        (self.root / 'tested-windows-x64/pi.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'Pi package mismatch'):
             native_gate.collect(self.root, self.sha)
 
     def test_local_host_refused(self):
@@ -59,7 +68,9 @@ class ReleaseGate(unittest.TestCase):
             if row['variant'] != 'node':
                 row['artifact'] = digests[target]
         self.assertFalse(candidate.can_promote(target, record, self.root, archive))
-        (self.root / 'native-gate.json').write_text(json.dumps({'revision': self.sha, 'archives': digests}))
+        pi = native_gate._read(archive.parent / 'pi.json')
+        (self.root / 'native-gate.json').write_text(json.dumps({
+            'revision': self.sha, 'archives': digests, 'pi': pi}))
         self.assertTrue(candidate.can_promote(target, record, self.root, archive))
         targets['windows-x64']['sha256'] = '0' * 64
         registry.write_text(json.dumps({'schema': 1, 'targets': targets}))

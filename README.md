@@ -6,7 +6,7 @@ Pi AOT speeds up [Pi](https://github.com/earendil-works/pi) startup. It uses Bun
 
 ## Install routes
 
-You'll need the official managed Node install of Pi 1.10.0. Pi AOT isn't on npm.
+You'll need the official managed Node install of Pi. CI tests npm's latest Pi release. Pi AOT isn't on npm.
 
 Linux and macOS require Python 3.11 or newer. On Linux ARM64 and macOS, press `Y` to accept the experimental build.
 

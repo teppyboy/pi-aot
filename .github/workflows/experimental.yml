@@ -13,11 +13,20 @@ jobs:
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
         with:
           bun-version: '1.5.0'
+      - name: Resolve Pi latest once for the matrix
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          from ci.managed import latest
+          pathlib.Path('pi.json').write_text(json.dumps(latest()))
+          PY
       - run: bun build adapter/main.ts --target=bun --outfile=main.js
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: adapter
-          path: main.js
+          path: |
+            main.js
+            pi.json
           retention-days: 3
   native:
     needs: adapter
@@ -119,5 +128,6 @@ jobs:
           path: |
             ${{ runner.temp }}/candidate/checkout/dist/pi-aot-*.zip*
             ${{ runner.temp }}/candidate/checkout/dist/receipt.json
+            ${{ runner.temp }}/candidate/checkout/dist/pi.json
           if-no-files-found: error
           retention-days: 3

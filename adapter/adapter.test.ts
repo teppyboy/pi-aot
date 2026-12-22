@@ -157,7 +157,7 @@ function makePiPackage(root: string): string {
   put(join(pkg, "dist", "core", "resource-loader.js"), syntheticResourceLoader());
   put(
     join(pkg, "package.json"),
-    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.10.0" }),
+    JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.11.0" }),
   );
   return pkg;
 }

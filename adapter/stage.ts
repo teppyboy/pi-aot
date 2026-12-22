@@ -13,7 +13,6 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Request } from "./model";
 import bootstrap from "./direct.js.txt" with { type: "text" };
 
-const SUPPORTED_VERSION = "1.10.0";
 
 function missing(error: unknown): boolean {
   return (
@@ -65,25 +64,25 @@ function makeDir(root: string, path: string): void {
 
 function requireFile(path: string, label: string): void {
   const stat = safeLstat(path);
-  if (!stat) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: missing ${label}`);
+  if (!stat) throw new Error(`unsupported Pi layout: missing ${label}`);
   if (stat.isSymbolicLink()) throw new Error(`refusing symlink in package layout: ${path}`);
-  if (!stat.isFile()) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: ${label} is not a file`);
+  if (!stat.isFile()) throw new Error(`unsupported Pi layout: ${label} is not a file`);
 }
 
 function validateTree(path: string): void {
   const stat = safeLstat(path);
-  if (!stat) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: missing ${path}`);
+  if (!stat) throw new Error(`unsupported Pi layout: missing ${path}`);
   if (stat.isSymbolicLink()) throw new Error(`refusing symlink in package layout: ${path}`);
   if (stat.isDirectory()) {
     for (const name of readdirSync(path).sort()) validateTree(join(path, name));
     return;
   }
-  if (!stat.isFile()) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: unsupported file ${path}`);
+  if (!stat.isFile()) throw new Error(`unsupported Pi layout: unsupported file ${path}`);
 }
 
 function copyTree(source: string, destination: string, root: string): void {
   const stat = safeLstat(source);
-  if (!stat) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: missing ${source}`);
+  if (!stat) throw new Error(`unsupported Pi layout: missing ${source}`);
   if (stat.isSymbolicLink()) throw new Error(`refusing symlink in package layout: ${source}`);
   if (stat.isDirectory()) {
     makeDir(root, destination);
@@ -92,7 +91,7 @@ function copyTree(source: string, destination: string, root: string): void {
     }
     return;
   }
-  if (!stat.isFile()) throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: unsupported file ${source}`);
+  if (!stat.isFile()) throw new Error(`unsupported Pi layout: unsupported file ${source}`);
   makeDir(root, dirname(destination));
   assertNoSymlink(root, destination);
   copyFileSync(source, destination);
@@ -121,7 +120,7 @@ function findNodeModulesRoot(packageRoot: string): string | undefined {
   }
 }
 
-function readPackageJson(packageRoot: string): Record<string, unknown> {
+export function validatePiPackage(packageRoot: string): void {
   const manifest = join(packageRoot, "package.json");
   requireFile(manifest, "package.json");
   let parsed: unknown;
@@ -133,7 +132,11 @@ function readPackageJson(packageRoot: string): Record<string, unknown> {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("unsupported Pi layout: invalid package.json");
   }
-  return parsed as Record<string, unknown>;
+  const { name, version } = parsed as Record<string, unknown>;
+  if (name !== "@earendil-works/pi-coding-agent") throw new Error("unsupported Pi package name");
+  if (typeof version !== "string" || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version)) {
+    throw new Error("unsupported Pi version: expected stable major.minor.patch");
+  }
 }
 
 function resolveWasm(packageRoot: string, nodeModules: string | undefined, dependency: string, fallback: string): string {
@@ -149,7 +152,7 @@ function resolveWasm(packageRoot: string, nodeModules: string | undefined, depen
     if (stat.isFile()) return candidate;
   }
   throw new Error(
-    `unsupported Pi ${SUPPORTED_VERSION} layout: missing ${basename(dependency)} dependency`,
+    `unsupported Pi layout: missing ${basename(dependency)} dependency`,
   );
 }
 
@@ -166,12 +169,7 @@ export async function stage(req: Request): Promise<string> {
   if (!safeStat(packageRoot)?.isDirectory()) {
     throw new Error("unsupported Pi layout: packageRoot is not a directory");
   }
-  const manifest = readPackageJson(packageRoot);
-  if (manifest.version !== SUPPORTED_VERSION) {
-    throw new Error(
-      `unsupported Pi version ${JSON.stringify(manifest.version)} (expected ${SUPPORTED_VERSION})`,
-    );
-  }
+  validatePiPackage(packageRoot);
 
   const required = [
     join("dist", "bun", "cli.js"),
@@ -202,7 +200,7 @@ export async function stage(req: Request): Promise<string> {
     if (stat) {
       if (stat.isSymbolicLink()) throw new Error(`refusing symlink in package layout: ${path}`);
       if (stat.isDirectory()) validateTree(path);
-      else throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: ${optional} is not a directory`);
+      else throw new Error(`unsupported Pi layout: ${optional} is not a directory`);
     }
   }
 
@@ -235,7 +233,7 @@ export async function stage(req: Request): Promise<string> {
     if (!stat) continue;
     if (stat.isSymbolicLink()) throw new Error(`refusing symlink in package layout: ${source}`);
     if (stat.isFile()) copyFile(source, join(outDir, name), stageDir);
-    else throw new Error(`unsupported Pi ${SUPPORTED_VERSION} layout: ${name} is not a file`);
+    else throw new Error(`unsupported Pi layout: ${name} is not a file`);
   }
   for (const name of ["docs", "examples"]) {
     const source = join(packageRoot, name);

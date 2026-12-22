@@ -108,7 +108,9 @@ jobs:
           from ci.native_gate import collect
           sha = os.environ['GITHUB_SHA']
           archives = collect(pathlib.Path('tested'), sha)
-          report = {'revision': sha, 'archives': archives}
+          pi = pathlib.Path('tested/tested-linux-x64/pi.json')
+          report = {'revision': sha, 'archives': archives,
+                    'pi': json.loads(pi.read_bytes())}
           path = pathlib.Path('tested/native-gate.json')
           path.write_text(json.dumps(report))
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

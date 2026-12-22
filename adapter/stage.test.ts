@@ -122,7 +122,16 @@ test("assets", async () => {
     put(join(pkg, "package.json"), JSON.stringify({ name: "pi", version: "1.11.0" }));
     const otherStage = join(root, "stage-other");
     mkdirSync(otherStage);
-    await expect(stage(request(pkg, otherStage))).rejects.toThrow(/version/i);
+    await expect(stage(request(pkg, otherStage))).rejects.toThrow(/package name/i);
+    const name = "@earendil-works/pi-coding-agent";
+    for (const version of [undefined, 1, ["1.11.0"], "1.11", "01.11.0", "1.11.0-beta", "1.11.0+build"]) {
+      put(join(pkg, "package.json"), JSON.stringify({ name, version }));
+      await expect(stage(request(pkg, otherStage))).rejects.toThrow(/version/i);
+    }
+    put(join(pkg, "package.json"), JSON.stringify({ name, version: "20.30.40" }));
+    await stage(request(pkg, otherStage));
+    rmSync(otherStage, { recursive: true });
+    mkdirSync(otherStage);
     put(
       join(pkg, "package.json"),
       JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.10.0" }),

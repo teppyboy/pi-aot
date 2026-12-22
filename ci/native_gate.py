@@ -11,7 +11,7 @@ from pathlib import Path
 from ci.check import TARGETS, current_target
 from ci.install_check import install
 from ci.lifecycle import verify_lifecycle
-from ci.managed import provision
+from ci.managed import provision, validate
 from ci.native_session import verify_session
 from release.host_check import inspect_archive
 
@@ -26,12 +26,16 @@ def _read(path):
 def collect(root, revision):
     if not re.fullmatch('[a-f0-9]{40}', revision):
         raise ValueError('invalid build revision')
+    pi = _read(root / 'tested-linux-x64/pi.json')
+    validate(pi)
     digests = {}
     for target in TARGETS:
         folder = root / ('tested-' + target)
         archive = folder / f'pi-aot-{target}.zip'
         with archive.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if _read(folder / 'pi.json') != pi:
+            raise ValueError(f'{target}: Pi package mismatch')
         receipt = _read(folder / 'receipt.json')
         if receipt != {'revision': revision, 'target': target, 'sha256': digest}:
             raise ValueError(f'{target}: missing or mismatched native test receipt')
@@ -71,7 +75,8 @@ def run():
             # The already-running systemd user manager must see the same unit directory.
             env['XDG_CONFIG_HOME'] = str(Path.home() / '.config')
         print('Provision Pi and bootstrap candidate', flush=True)
-        official = provision(root / 'managed', env)
+        pi = _read(temp / 'adapter/pi.json')
+        official = provision(root / 'managed', env, pi)
         manager = install(archive, digest, root / 'bootstrap', env)
         print('Check setup help and first activation', flush=True)
         help_text = subprocess.check_output([manager, 'setup', '--help'], cwd=root, env=env, timeout=15)
@@ -87,6 +92,7 @@ def run():
         verify_session(manager, official, agent, env, root / 'session')
         print('Check package updates, rollback, rebuild and uninstall', flush=True)
         verify_lifecycle(manager, official, agent, env, root / 'lifecycle')
+    (dist / 'pi.json').write_text(json.dumps(pi))
     (dist / 'receipt.json').write_text(json.dumps({
         'revision': os.environ['GITHUB_SHA'], 'target': target, 'sha256': digest}))
 

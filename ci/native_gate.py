@@ -11,7 +11,7 @@ from pathlib import Path
 from ci.check import TARGETS, current_target
 from ci.install_check import install
 from ci.lifecycle import verify_lifecycle
-from ci.managed import provision, validate
+from ci.managed import local_act, provision, require_disposable, validate
 from ci.native_session import verify_session
 from release.host_check import inspect_archive
 
@@ -46,8 +46,8 @@ def collect(root, revision):
 
 
 def run():
-    if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
-        raise RuntimeError('requires a disposable GitHub-hosted runner')
+    require_disposable(os.environ)
+    local = local_act(os.environ)
     target = os.environ['TARGET']
     if current_target() != target or target not in TARGETS:
         raise RuntimeError('incorrect native runner')
@@ -63,7 +63,7 @@ def run():
         home, agent = root / 'home', root / 'agent'
         home.mkdir()
         agent.mkdir()
-        keys = ('PATH', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR', 'PROCESSOR_ARCHITECTURE',
+        keys = ('ACT', 'PI_AOT_ACT_LOCAL', 'PATH', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR', 'PROCESSOR_ARCHITECTURE',
                 'PROCESSOR_ARCHITEW6432', 'PROGRAMFILES', 'PROGRAMDATA', 'PSMODULEPATH',
                 'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT')
         env = {k: os.environ[k] for k in keys if k in os.environ}
@@ -71,7 +71,27 @@ def run():
                    APPDATA=str(home / 'Roaming'), TMP=str(root), TEMP=str(root), TMPDIR=str(root),
                    PI_CODING_AGENT_DIR=str(agent), PI_AOT_HOME=str(root / 'state'),
                    PI_SKIP_VERSION_CHECK='1', PYTHONUTF8='1', GIT_TERMINAL_PROMPT='0')
-        if sys.platform == 'linux':
+        if local:
+            env['XDG_RUNTIME_DIR'] = str(root / 'runtime')
+            (root / 'runtime').mkdir(mode=0o700)
+            # Docker has no user bus. Verify the units and enable them offline only.
+            tools = root / 'offline'
+            tools.mkdir()
+            systemctl = tools / 'systemctl'
+            systemctl.write_text('''#!/bin/sh
+set -eu
+case "$*" in
+    "--user daemon-reload")
+        cd "$HOME/.config/systemd/user"
+        exec systemd-analyze --user verify ./pi-aot-daily.service ./pi-aot-daily.timer ;;
+    "--user enable --now pi-aot-daily.timer"|"--user disable --now pi-aot-daily.timer")
+        exec /usr/bin/systemctl --user --no-reload "$2" "$4" ;;
+    *) exit 1 ;;
+esac
+''')
+            systemctl.chmod(0o700)
+            env['PATH'] = str(tools) + os.pathsep + env['PATH']
+        elif sys.platform == 'linux':
             # The already-running systemd user manager must see the same unit directory.
             env['XDG_CONFIG_HOME'] = str(Path.home() / '.config')
         print('Provision Pi and bootstrap candidate', flush=True)
@@ -92,6 +112,9 @@ def run():
         verify_session(manager, official, agent, env, root / 'session')
         print('Check package updates, rollback, rebuild and uninstall', flush=True)
         verify_lifecycle(manager, official, agent, env, root / 'lifecycle')
+    if local:
+        print('Local act only: no release receipt')
+        return
     (dist / 'pi.json').write_text(json.dumps(pi))
     (dist / 'receipt.json').write_text(json.dumps({
         'revision': os.environ['GITHUB_SHA'], 'target': target, 'sha256': digest}))

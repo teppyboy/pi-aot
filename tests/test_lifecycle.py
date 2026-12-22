@@ -50,9 +50,6 @@ class LifecycleTests(unittest.TestCase):
                 case ['rollback']:
                     self.active.write_text('{"current":null}')
                     out = 'previous generation no longer matches current inputs; using official Pi'
-                case ['rebuild']:
-                    if not self.pending:
-                        self.active.write_text('{"current":"approved"}')
                 case ['status']:
                     out = 'holds: generation=false compiler=false\npending: none (fixture)\nrecovery: none\n'
                 case ['uninstall']:
@@ -64,10 +61,16 @@ class LifecycleTests(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, out, '')
 
     def verify(self):
+        def rebuild(manager, root, env, *, require_prompt):
+            self.assertFalse(require_prompt)
+            if not self.pending:
+                self.active.write_text('{"current":"approved"}')
+
         with patch.object(lifecycle.sys, 'platform', 'linux'), patch.object(
             subprocess, 'run', side_effect=self.run_fixture
-        ):
+        ), patch.object(lifecycle, 'rebuild', side_effect=rebuild) as interactive:
             lifecycle.verify_lifecycle(*self.args)
+            interactive.assert_called_once()
 
     def test_hosted_only(self):
         self.env['RUNNER_ENVIRONMENT'] = 'self-hosted'

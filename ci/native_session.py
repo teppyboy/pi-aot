@@ -19,7 +19,7 @@ RESULT = 'latency_min: 13.00 ms'
 CALL = 'call_native'
 
 
-def _unix(command, root, env):
+def _unix(command, root, env, *, require_prompt=True):
     import pty
     import select
 
@@ -56,11 +56,25 @@ def _unix(command, root, env):
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
-    if status or not approved:
+    if status or (require_prompt and not approved):
         raise RuntimeError(f'rebuild failed or missing consent prompt: {status}: {tail[-2000:]!r}')
 
 
-def _windows(manager):
+def rebuild(manager, root, env, *, require_prompt=True):
+    if os.name != 'nt':
+        _unix([manager, 'rebuild'], root, env, require_prompt=require_prompt)
+        return
+    # A new console hides both the helper traceback and the manager's stderr.
+    log = root / 'rebuild.log'
+    with log.open('wb') as output:
+        result = subprocess.run([sys.executable, __file__, manager, str(int(require_prompt))],
+                                cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT,
+                                creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=630)
+    if result.returncode:
+        raise RuntimeError(f'Windows rebuild failed: {log.read_bytes()[-4000:]!r}')
+
+
+def _windows(manager, require_prompt):
     # Run in a fresh console, never inject input into the caller's console.
     if sys.platform != 'win32':
         raise RuntimeError('Windows console required')
@@ -96,7 +110,9 @@ def _windows(manager):
                         raise RuntimeError('rebuild failed')
                     return
                 time.sleep(.1)
-            raise RuntimeError('missing Windows consent prompt')
+            if proc.returncode == 0 and not require_prompt:
+                return
+            raise RuntimeError(f'missing Windows consent prompt (exit {proc.returncode})')
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -266,11 +282,7 @@ def verify_session(manager: Path, official: Path, agent: Path, env: dict, root: 
     with _Server(('127.0.0.1', 0), _Provider) as provider:
         models = agent / 'models.json'
         models.write_bytes(models.read_bytes().replace(b'127.0.0.1:1/', f'127.0.0.1:{provider.server_port}/'.encode()))
-        if os.name == 'nt':
-            subprocess.run([sys.executable, __file__, manager], cwd=root, env=env, check=True,
-                           creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=630)
-        else:
-            _unix([manager, 'rebuild'], root, env)
+        rebuild(manager, root, env)
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         try:
             baseline = None
@@ -309,4 +321,4 @@ def verify_session(manager: Path, official: Path, agent: Path, env: dict, root: 
 
 
 if __name__ == '__main__' and os.name == 'nt':
-    _windows(sys.argv[1])
+    _windows(sys.argv[1], bool(int(sys.argv[2])))

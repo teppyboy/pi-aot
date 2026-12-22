@@ -81,9 +81,20 @@ process.exit(child.status ?? 1);
 '''
 
 
+def local_act(env):
+    return (env.get('ACT') == 'true' and env.get('PI_AOT_ACT_LOCAL') == '1'
+            and Path('/.dockerenv').is_file() and not Path('/var/run/docker.sock').exists())
+
+
+def require_disposable(env):
+    if env.get('GITHUB_ACTIONS') != 'true' or not (
+        env.get('RUNNER_ENVIRONMENT') == 'github-hosted' or local_act(env)
+    ):
+        raise RuntimeError('requires a disposable GitHub-hosted runner or isolated act container')
+
+
 def provision(root: Path, env: dict[str, str], metadata: dict) -> Path:
-    if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
-        raise RuntimeError('managed Pi requires a GitHub-hosted runner')
+    require_disposable(os.environ)
     if not root.is_absolute() or root.is_symlink():
         raise ValueError('expected an absolute private directory')
     root.mkdir(mode=0o700, exist_ok=True)

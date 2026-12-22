@@ -5,6 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ci.managed import local_act, require_disposable
+from ci.native_session import rebuild
+
 
 def _scheduled(run):
     if sys.platform == 'linux':
@@ -25,8 +28,7 @@ def _scheduled(run):
 
 
 def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root: Path):
-    if env.get('GITHUB_ACTIONS') != 'true' or env.get('RUNNER_ENVIRONMENT') != 'github-hosted':
-        raise RuntimeError('lifecycle requires a disposable GitHub-hosted runner')
+    require_disposable(env)
     if agent != Path(env['PI_CODING_AGENT_DIR']) or not agent.is_absolute():
         raise RuntimeError('unexpected agent directory')
     root.mkdir(parents=True, exist_ok=True)
@@ -66,7 +68,16 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
             raise RuntimeError(f'{stage}: missing active generation or validation pending')
         return current
 
-    if not _scheduled(run):
+    def scheduled():
+        if local_act(env):
+            unit = Path(env['HOME']) / '.config/systemd/user/pi-aot-daily.timer'
+            link = unit.parent / 'timers.target.wants' / unit.name
+            if unit.exists() != link.is_symlink():
+                raise RuntimeError('incomplete offline timer registration')
+            return link.is_symlink() and link.resolve(strict=True) == unit
+        return _scheduled(run)
+
+    if not scheduled():
         raise RuntimeError('scheduler registration missing')
     ready('initial profile')
     run('git', 'init', '-b', 'main', repo)
@@ -93,12 +104,12 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
             raise RuntimeError('rollback did not select official Pi')
     elif record['previous'] != expected or result != f"rolled back to generation {record['current']}":
         raise RuntimeError('rollback did not restore the previous generation')
-    run(manager, 'rebuild')
+    rebuild(manager, root, git_env, require_prompt=False)
     ready('rebuild')
 
     saved = settings.read_bytes()
     run(manager, 'uninstall')
-    if _scheduled(run):
+    if scheduled():
         raise RuntimeError('scheduler registration survived uninstall')
     if active.parent.exists() or official.read_bytes() != original or settings.read_bytes() != saved:
         raise RuntimeError('uninstall left profile state or changed Pi')

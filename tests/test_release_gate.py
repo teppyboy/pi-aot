@@ -46,6 +46,15 @@ class ReleaseGate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Pi package mismatch'):
             native_gate.collect(self.root, self.sha)
 
+    def test_local_act_requires_isolation_and_opt_in(self):
+        from ci.managed import local_act
+        env = {'ACT': 'true', 'PI_AOT_ACT_LOCAL': '1'}
+        with patch.object(Path, 'is_file', return_value=True), patch.object(Path, 'exists', return_value=False):
+            self.assertTrue(local_act(env))
+            self.assertFalse(local_act({'ACT': 'true'}))
+        with patch.object(Path, 'is_file', return_value=True), patch.object(Path, 'exists', return_value=True):
+            self.assertFalse(local_act(env))
+
     def test_local_host_refused(self):
         with patch.dict('os.environ', {}, clear=True), self.assertRaises(RuntimeError):
             native_gate.run()

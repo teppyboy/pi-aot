@@ -24,6 +24,10 @@ with open('/dev/tty') as tty:
             session._unix([sys.executable, '-c', code], Path(tmp), {'HOME': tmp})
             with self.assertRaises(RuntimeError):
                 session._unix([sys.executable, '-c', 'pass'], Path(tmp), {'HOME': tmp})
+            session._unix([sys.executable, '-c', code], Path(tmp), {'HOME': tmp}, require_prompt=False)
+            session._unix([sys.executable, '-c', 'pass'], Path(tmp), {'HOME': tmp}, require_prompt=False)
+            with self.assertRaises(RuntimeError):
+                session._unix([sys.executable, '-c', 'exit(1)'], Path(tmp), {'HOME': tmp}, require_prompt=False)
 
     def test_session_with_synthetic_rpc(self):
         with tempfile.TemporaryDirectory() as tmp:

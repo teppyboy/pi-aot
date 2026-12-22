@@ -56,7 +56,6 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
@@ -123,6 +122,7 @@ jobs:
           PYTHONUTF8: '1'
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: env.ACT != 'true'
         with:
           name: tested-${{ matrix.target }}
           path: |

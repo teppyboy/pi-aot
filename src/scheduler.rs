@@ -93,6 +93,21 @@ struct FileSpec {
     content: String,
 }
 
+impl FileSpec {
+    fn bytes(&self, platform: Platform) -> std::borrow::Cow<'_, [u8]> {
+        if platform == Platform::Windows {
+            // schtasks reads the XML as wide text before parsing its declaration.
+            std::iter::once(0xfeff)
+                .chain(self.content.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+                .into()
+        } else {
+            self.content.as_bytes().into()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Invocation {
     program: String,
@@ -448,8 +463,7 @@ fn configure_with<B: Backend>(
             Ok(meta)
                 if meta.is_file()
                     && ownership.is_some()
-                    && fs::read(&file.path).is_ok_and(|bytes| bytes == file.content.as_bytes()) => {
-            }
+                    && fs::read(&file.path).is_ok_and(|bytes| bytes == file.bytes(platform)) => {}
             _ => {
                 return Err(unavailable(
                     platform.as_str(),
@@ -466,14 +480,14 @@ fn configure_with<B: Backend>(
         let install = missing
             .into_iter()
             .try_for_each(|file| {
-                write_definition(file)?;
+                write_definition(file, platform)?;
                 created.push(file);
                 Ok(())
             })
             .and_then(|()| backend.install(&set));
         if let Err(cause) = install {
             for file in created {
-                if fs::read(&file.path).is_ok_and(|bytes| bytes == file.content.as_bytes()) {
+                if fs::read(&file.path).is_ok_and(|bytes| bytes == file.bytes(platform)) {
                     fs::remove_file(&file.path)
                         .map_err(|err| unavailable(platform.as_str(), err.to_string()))?;
                 }
@@ -526,7 +540,7 @@ impl Backend for SystemBackend {
     }
 }
 
-fn write_definition(file: &FileSpec) -> std::result::Result<(), String> {
+fn write_definition(file: &FileSpec, platform: Platform) -> std::result::Result<(), String> {
     let parent = file
         .path
         .parent()
@@ -539,7 +553,7 @@ fn write_definition(file: &FileSpec) -> std::result::Result<(), String> {
     })?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|err| format!("cannot create scheduler temp file: {err}"))?;
-    temp.write_all(file.content.as_bytes())
+    temp.write_all(&file.bytes(platform))
         .map_err(|err| format!("write scheduler definition: {err}"))?;
     temp.as_file()
         .sync_all()
@@ -669,6 +683,29 @@ mod tests {
             .iter()
             .find(|file| file.path.to_str().unwrap().ends_with(suffix))
             .unwrap()
+    }
+
+    #[test]
+    fn windows_task_is_utf16le_with_bom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let layout = layout_for(root);
+        let exe = root.join("工具-🚀").join("pi-aot.exe");
+        let mut backend = FakeBackend::default();
+        for _ in 0..2 {
+            configure_with(root, true, Platform::Windows, &exe, &layout, &mut backend).unwrap();
+        }
+        let bytes = fs::read(layout.windows_xml.unwrap()).unwrap();
+        let body = bytes.strip_prefix(&[0xff, 0xfe]).expect("UTF-16LE BOM");
+        let (pairs, remainder) = body.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+        let xml = String::from_utf16(&units).unwrap();
+        assert!(xml.starts_with(r#"<?xml version="1.0" encoding="UTF-16"?>"#));
+        assert!(xml.contains(&format!(
+            "<Command>\"{}\"</Command>",
+            xml_escape(exe.to_str().unwrap())
+        )));
     }
 
     #[test]

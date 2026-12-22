@@ -9,9 +9,18 @@ fn main() -> ExitCode {
     let argv0 = raw.next().unwrap_or_else(|| OsString::from("pi-aot"));
     let args: Vec<OsString> = raw.collect();
     let first = args.first().and_then(|arg| arg.to_str());
-    if args.is_empty() || matches!(first, Some("-h" | "--help" | "help")) {
+    let management_help = args
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "-h" || arg == "--help")
+        && (matches!(
+            pi_aot::route::classify(&args),
+            pi_aot::model::Route::Manage(_)
+        ) || (first == Some("shim") && args.len() == 2));
+    if args.is_empty() || matches!(first, Some("-h" | "--help" | "help")) || management_help {
         println!(
-            "Pi AOT {}\n\nUsage:\n  pi-aot setup [--upstream <path>]\n  pi-aot run -- [Pi arguments]\n  pi-aot status | rebuild | rollback | update-bun\n  pi-aot shim install | uninstall\n  pi-aot uninstall",
+            "Pi AOT {}\n\nUsage:\n  pi-aot setup [--upstream <path>]\n  pi-aot run -- [Pi arguments]\n  pi-aot status | rebuild | rollback | update-bun | daily\n  pi-aot shim install | uninstall\n  pi-aot uninstall",
             env!("CARGO_PKG_VERSION")
         );
         return ExitCode::SUCCESS;

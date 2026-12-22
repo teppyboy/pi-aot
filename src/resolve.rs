@@ -20,6 +20,10 @@ use crate::model::{Env, Error, Result, Upstream};
 const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 const MAX_SYMLINKS: usize = 40;
 const MAX_WRAPPER_DEPTH: usize = 16;
+#[cfg(windows)]
+const LAUNCHERS: &[&str] = &["pi.exe", "pi.cmd", "pi.bat", "pi"];
+#[cfg(not(windows))]
+const LAUNCHERS: &[&str] = &["pi", "pi.exe", "pi.cmd", "pi.bat"];
 
 pub fn resolve(env: &Env, explicit: Option<&Path>) -> Result<Upstream> {
     let upstream = resolve_inner(env, explicit)?;
@@ -80,7 +84,7 @@ fn resolve_inner(env: &Env, explicit: Option<&Path>) -> Result<Upstream> {
         if is_shim_path(&dir_path, env) {
             continue;
         }
-        for name in ["pi", "pi.exe", "pi.cmd", "pi.bat"] {
+        for name in LAUNCHERS {
             let candidate = dir_path.join(name);
             match fs::symlink_metadata(&candidate) {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -122,6 +126,9 @@ fn resolve_explicit_dir(dir: &Path, env: &Env) -> Result<Upstream> {
     let canonical = fs::canonicalize(dir).map_err(|err| io_error(dir, err))?;
     if canonical.join("current-version").is_file() && canonical.join("releases").is_dir() {
         let owner = resolve_managed_owner(&canonical)?;
+        if let Some(cmd) = managed_cmd(&canonical) {
+            return Ok(upstream_from_owner(owner, cmd));
+        }
         let stable_wrapper = existing_file_wrapper(&canonical.join("bin").join("pi"))?;
         let root_wrapper = existing_file_wrapper(&canonical.join("pi"))?;
         let executable = stable_wrapper
@@ -144,10 +151,11 @@ fn resolve_explicit_dir(dir: &Path, env: &Env) -> Result<Upstream> {
             return Ok(upstream_from_owner(owner_from_package(info), executable));
         }
     }
-    let candidate = canonical.join("pi");
-    match fs::metadata(&candidate) {
-        Ok(meta) if meta.is_file() => return resolve_candidate(&candidate, env),
-        _ => {}
+    for name in LAUNCHERS {
+        let candidate = canonical.join(name);
+        if candidate.is_file() {
+            return resolve_candidate(&candidate, env);
+        }
     }
     Err(Error::new(
         "resolve",
@@ -210,6 +218,10 @@ fn resolve_candidate(path: &Path, env: &Env) -> Result<Upstream> {
         ));
     }
 
+    if let Some((root, cmd)) = launcher_install(&canonical) {
+        let owner = resolve_managed_owner(&root)?;
+        return Ok(upstream_from_owner(owner, cmd));
+    }
     if let Some(stable) = managed_root_from_path(&canonical) {
         let owner = resolve_managed_owner(&stable)?;
         let executable = if canonical.starts_with(owner.install_root.join("releases")) {
@@ -227,7 +239,7 @@ fn resolve_candidate(path: &Path, env: &Env) -> Result<Upstream> {
         return Ok(upstream_from_owner(owner, path.to_path_buf()));
     }
 
-    if is_script(&canonical)? {
+    if is_script(&canonical)? || (cfg!(windows) && canonical.ends_with("pi.cmd")) {
         let mut visited = BTreeSet::new();
         let owners = inspect_wrapper(&canonical, &mut visited, 0)?;
         if let Some(owner) = unique_owner(owners, &canonical)? {
@@ -244,6 +256,46 @@ fn resolve_candidate(path: &Path, env: &Env) -> Result<Upstream> {
         package_root: None,
         version: "unknown".to_string(),
     })
+}
+
+fn launcher_install(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let bin = path.parent()?;
+    if !bin.ends_with("bin") || !matches!(path.file_name()?.to_str()?, "pi" | "pi.cmd" | "pi.ps1") {
+        return None;
+    }
+    let root = bin.parent()?.join("install");
+    let cmd = managed_cmd(&root)?;
+    Some((root, cmd))
+}
+
+// The Windows installer puts its launchers beside install/, not inside it.
+fn managed_cmd(root: &Path) -> Option<PathBuf> {
+    if !cfg!(any(windows, test)) || !root.ends_with("install") {
+        return None;
+    }
+    let bin = root.parent()?.join("bin");
+    let cmd = bin.join("pi.cmd");
+    if !cmd.is_file() || !bin.join("pi-launcher.js").is_file() {
+        return None;
+    }
+    let bytes = fs::read(root.join("managed-install.json")).ok()?;
+    let marker: serde_json::Value =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).ok()?;
+    if marker["kind"] != "pi-managed-install"
+        || marker["schemaVersion"] != 1
+        || marker["layout"] != "releases-v1"
+    {
+        return None;
+    }
+    let entry = &marker["entrypoint"];
+    let recorded = Path::new(entry["path"].as_str()?);
+    if entry["type"] != "script"
+        || !recorded.is_absolute()
+        || fs::canonicalize(recorded).ok()? != fs::canonicalize(&cmd).ok()?
+    {
+        return None;
+    }
+    Some(recorded.to_path_buf())
 }
 
 fn resolve_managed_owner(stable: &Path) -> Result<Owner> {
@@ -294,9 +346,11 @@ fn resolve_managed_owner(stable: &Path) -> Result<Owner> {
 }
 
 fn release_bin(release: &Path, info: &PackageInfo) -> Result<PathBuf> {
-    let bin = release.join("node_modules").join(".bin").join("pi");
-    if let Some(found) = existing_file_wrapper(&bin)? {
-        return Ok(found);
+    let bin = release.join("node_modules").join(".bin");
+    for name in LAUNCHERS {
+        if let Some(found) = existing_file_wrapper(&bin.join(name))? {
+            return Ok(found);
+        }
     }
     if let Some(rel) = &info.bin {
         let candidate = info.root.join(rel);
@@ -839,6 +893,44 @@ mod tests {
             agent_override: None,
             state_root: state_root.to_path_buf(),
         }
+    }
+
+    #[test]
+    fn windows_managed_launcher() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let agent = home.join("Pi agent");
+        let bin = agent.join("bin");
+        let root = agent.join("install");
+        let package = managed(&root, "1.10.0");
+        fs::remove_file(root.join("bin/pi")).unwrap();
+        let cmd = bin.join("pi.cmd");
+        write(&cmd, br#"@node "%~dp0pi-launcher.js" %*"#);
+        write(&bin.join("pi-launcher.js"), b"// test fixture");
+        write(
+            &bin.join("pi"),
+            b"#!/bin/sh\nexec node \"$basedir/pi-launcher.js\"\n",
+        );
+        let env = env(home, &home.join("state"), &[&bin]);
+        assert!(resolve(&env, Some(&cmd)).unwrap().package_root.is_none());
+        write(
+            &root.join("managed-install.json"),
+            serde_json::json!({"kind":"pi-managed-install","schemaVersion":1,"layout":"releases-v1",
+              "entrypoint":{"type":"script","path":cmd}}).to_string().as_bytes(),
+        );
+        for path in [None, Some(cmd.as_path()), Some(root.as_path())] {
+            let up = resolve(&env, path).unwrap();
+            assert_eq!(up.package_root, Some(fs::canonicalize(&package).unwrap()));
+            assert_eq!(up.install_root, fs::canonicalize(&root).unwrap());
+            if cfg!(windows) {
+                assert_eq!(
+                    fs::canonicalize(up.executable).unwrap(),
+                    fs::canonicalize(&cmd).unwrap()
+                );
+            }
+        }
+        write(&root.join("managed-install.json"), br#"{"kind":"pi-managed-install","schemaVersion":1,"layout":"releases-v1","entrypoint":{"type":"script","path":"relative.cmd"}}"#);
+        assert!(resolve(&env, Some(&cmd)).unwrap().package_root.is_none());
     }
 
     #[test]

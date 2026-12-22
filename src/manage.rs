@@ -12,6 +12,14 @@ const PENDING_FILE: &str = "pending.json";
 const COMPILERS_DIR: &str = "compilers";
 
 pub fn manage(cmd: Command, p: &Profile, sync: SyncFn) -> Result<Outcome> {
+    if matches!(cmd, Command::Setup | Command::Rebuild | Command::UpdateBun)
+        && p.upstream.package_root.is_none()
+    {
+        return Err(manage_err(format!(
+            "cannot locate the Pi package for {}; run pi-aot setup --upstream <managed install directory> or use official Pi directly",
+            p.upstream.executable.display()
+        )));
+    }
     match cmd {
         Command::Setup => setup(p, sync),
         Command::Status => status(p),

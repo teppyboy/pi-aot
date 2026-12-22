@@ -605,6 +605,9 @@ fn publish_if_fresh(
 }
 
 pub fn reconcile(g: &Guard, p: &Profile, mode: Mode) -> Result<Decision> {
+    if p.upstream.package_root.is_none() {
+        return Ok(Decision::Official);
+    }
     let adapter = adapter_path()?;
     reconcile_with(g, p, mode, &adapter)
 }
@@ -631,6 +634,16 @@ mod tests {
             },
             state_root: root.join("state"),
         }
+    }
+
+    #[test]
+    fn opaque_setup_stops_before_registration() {
+        let tmp = tempdir().unwrap();
+        let mut p = profile(tmp.path());
+        p.upstream.package_root = None;
+        let result = crate::manage::manage(crate::model::Command::Setup, &p, reconcile);
+        assert!(result.unwrap_err().cause.contains("--upstream"));
+        assert!(!p.state_root.exists());
     }
 
     fn compiler(root: &Path) -> Compiler {

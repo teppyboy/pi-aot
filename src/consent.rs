@@ -139,7 +139,12 @@ fn open_terminal() -> Option<Terminal> {
 #[cfg(windows)]
 fn open_terminal() -> Option<Terminal> {
     let input = OpenOptions::new().read(true).open("CONIN$").ok()?;
-    let output = OpenOptions::new().write(true).open("CONOUT$").ok()?;
+    // IsTerminal calls GetConsoleMode, which requires GENERIC_READ even on CONOUT$.
+    let output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONOUT$")
+        .ok()?;
     if !input.is_terminal() || !output.is_terminal() {
         return None;
     }

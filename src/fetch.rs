@@ -56,7 +56,15 @@ struct CacheMetadata {
 }
 
 pub fn fetch(target: &Target, dir: &Path) -> Result<Compiler> {
-    fetch_with(target, dir, &download_https)
+    fetch_authenticated(target, dir, None)
+}
+
+pub(crate) fn fetch_authenticated(
+    target: &Target,
+    dir: &Path,
+    token: Option<&str>,
+) -> Result<Compiler> {
+    fetch_with(target, dir, &|url, limit| download_https(url, limit, token))
 }
 
 fn fetch_with(
@@ -134,7 +142,7 @@ fn fetch_with(
     })
 }
 
-fn download_https(url: &str, limit: u64) -> Result<Vec<u8>> {
+fn download_https(url: &str, limit: u64, token: Option<&str>) -> Result<Vec<u8>> {
     let accept = if url == RELEASE_URL {
         "application/vnd.github+json"
     } else if url
@@ -148,14 +156,18 @@ fn download_https(url: &str, limit: u64) -> Result<Vec<u8>> {
     };
     let config = ureq::Agent::config_builder()
         .https_only(true)
+        .http_status_as_error(false)
+        .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .max_redirects(MAX_REDIRECTS)
         .max_redirects_will_error(true)
         .timeout_global(Some(HTTP_TIMEOUT))
         .build();
     let agent: ureq::Agent = config.into();
-    let mut response = agent
-        .get(url)
-        .header("Accept", accept)
+    let mut request = agent.get(url).header("Accept", accept);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = request
         .call()
         .map_err(|err| Error::new("fetch", format!("download failed: {err}")))?;
     if response.get_uri().scheme_str() != Some("https") {
@@ -165,7 +177,18 @@ fn download_https(url: &str, limit: u64) -> Result<Vec<u8>> {
     if status != 200 {
         return Err(Error::new(
             "fetch",
-            format!("download returned HTTP status {status}"),
+            format!(
+                "Canary {} returned HTTP {status}; API requests remaining: {:?}",
+                if url == RELEASE_URL {
+                    "metadata"
+                } else {
+                    "asset"
+                },
+                response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            ),
         ));
     }
     if let Some(length) = response.body().content_length() {

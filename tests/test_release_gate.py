@@ -85,6 +85,16 @@ class ReleaseGate(unittest.TestCase):
         registry.write_text(json.dumps({'schema': 1, 'targets': targets}))
         self.assertFalse(candidate.can_promote(target, record, self.root, archive))
 
+    def test_setup_auth_is_not_inherited_by_pi(self):
+        env = {'PATH': 'fixture'}
+        with patch.dict('os.environ', {'PI_AOT_CI_TOKEN': 'fixture'}), patch('subprocess.run') as run:
+            native_gate.setup(self.root / 'manager', self.root, env, local=False)
+            self.assertEqual(run.call_args.kwargs['input'], b'fixture')
+            self.assertNotIn('PI_AOT_CI_TOKEN', run.call_args.kwargs['env'])
+            self.assertEqual(env, {'PATH': 'fixture'})
+            native_gate.setup(self.root / 'manager', self.root, env, local=True)
+            self.assertEqual(run.call_args.kwargs['input'], b'')
+
     def test_no_evidence_no_promotion(self):
         self.assertNotEqual(candidate.promote('linux-x64'), 0)
 

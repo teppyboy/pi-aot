@@ -121,6 +121,7 @@ jobs:
         env:
           PYTHONUTF8: '1'
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PI_AOT_CI_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: env.ACT != 'true'
         with:

@@ -184,7 +184,20 @@ fn ensure_compiler(p: &Profile, allow_fetch: bool) -> Result<Compiler> {
         ));
     }
     let global = registry::state_root()?;
-    let fetched = fetch::fetch(&current_target(), &global.join(COMPILERS_DIR))?;
+    // Only the CI setup subprocess gets this pipe, never a Pi or Bun child.
+    let mut token = String::new();
+    if std::env::var_os("PI_AOT_CI_TOKEN_STDIN").is_some() {
+        use std::io::Read;
+        std::io::stdin()
+            .take(4096)
+            .read_to_string(&mut token)
+            .map_err(|_| manage_err("cannot read CI download credential"))?;
+    }
+    let fetched = fetch::fetch_authenticated(
+        &current_target(),
+        &global.join(COMPILERS_DIR),
+        (!token.is_empty()).then_some(token.as_str()),
+    )?;
     if !compiler_usable(&fetched) {
         return Err(manage_err("fetched compiler is unavailable"));
     }

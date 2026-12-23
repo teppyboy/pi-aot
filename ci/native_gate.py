@@ -45,6 +45,13 @@ def collect(root, revision):
     return digests
 
 
+def setup(manager, root, env, *, local):
+    token = '' if local else os.environ.get('PI_AOT_CI_TOKEN', '')
+    child = dict(env, PI_AOT_CI_TOKEN_STDIN='1') if token else env
+    subprocess.run([manager, 'setup'], cwd=root, env=child, check=True, timeout=900,
+                   input=token.encode())
+
+
 def run():
     require_disposable(os.environ)
     local = local_act(os.environ)
@@ -103,8 +110,7 @@ esac
         state = Path(env['PI_AOT_HOME'])
         if b'Usage:' not in help_text or state.exists():
             raise RuntimeError('setup help performed work or returned no usage')
-        subprocess.run([manager, 'setup'], cwd=root, env=env, check=True, timeout=900,
-                       stdin=subprocess.DEVNULL)
+        setup(manager, root, env, local=local)
         active, = (state / 'profiles').glob('*/active.json')
         if not _read(active)['current'] or not (state / 'scheduler/ownership.json').is_file():
             raise RuntimeError('setup did not activate Pi or register the scheduler')

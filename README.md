@@ -120,6 +120,17 @@ Install packages and update Pi as usual. Pi AOT checks what changed and rebuilds
 
 The scheduled task, `pi-aot daily`, checks Bun without running your extensions.
 
+Setup and rebuild print each step and the final result to stderr. Approving a probe only starts validation. Check the final line to see whether Pi AOT activated the build. Set `NO_COLOR=1` to turn off color.
+
+For phase timings, run `PI_AOT_TRACE=1 pi-aot rebuild`. In PowerShell:
+
+```powershell
+$env:PI_AOT_TRACE = '1'
+try { pi-aot rebuild } finally { Remove-Item Env:PI_AOT_TRACE }
+```
+
+Trace is separate from `PI_AOT_DEBUG=1`. Review the full terminal transcript before sharing it: the permission prompt lists your extensions.
+
 ## Consent
 
 Only approve extensions you trust. Testing an extension runs its code in a temporary profile, which still has access to your files and the network.
@@ -142,7 +153,7 @@ Pi AOT needs Pi's JavaScript files, so standalone Pi binaries won't work. Other 
 
 Before moving the launcher, run `pi-aot shim uninstall` and take the shim directory off your PATH.
 
-Run `pi-aot uninstall` for each profile. When you remove the last one, Pi AOT removes its scheduled task and any remaining shim it owns. Uninstall the launcher separately. This leaves Pi and your data intact.
+To remove a Pi package, use `pi-aot run -- uninstall <package>`. To remove Pi AOT, run `pi-aot uninstall` for each profile. When you remove the last one, Pi AOT removes its scheduled task and any remaining shim it owns. Uninstall the launcher separately. This leaves Pi and your data intact.
 
 <details>
 <summary>Contributor notes</summary>

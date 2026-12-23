@@ -221,18 +221,39 @@ pub fn set_shim(root: &Path, enabled: bool) -> Result<()> {
             deploy_shim(&bin, &file)?;
         }
         eprintln!(
-            "Add {} to the front of your user PATH to enable the shim.",
-            bin.display()
+            "Shim installed. Add {} to the front of your user PATH to enable the shim.",
+            crate::cli::escape(&bin.display().to_string())
         );
         Ok(())
     } else {
-        if owned_link(&file).is_some() {
-            fs::remove_file(&file).map_err(|e| io_error(&file, e))?;
-            fs::remove_file(bin.join(OWNER)).map_err(|e| io_error(&bin, e))?;
-            return Ok(());
+        remove_locked(root)?;
+        match fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                println!("Pi AOT shim is absent. Remove its directory from PATH if needed.")
+            }
+            Err(e) => return Err(io_error(&file, e)),
+            Ok(_) => println!("Left an unowned command in place."),
         }
-        remove_shim(&file)
+        Ok(())
     }
+}
+
+// Caller holds the registry lock, including during last-profile removal.
+pub(crate) fn remove_locked(root: &Path) -> Result<()> {
+    let bin = checked_bin(root)?;
+    let file = shim_file(&bin);
+    if owned_link(&file).is_some() {
+        fs::remove_file(&file).map_err(|e| io_error(&file, e))?;
+    } else {
+        remove_shim(&file)?;
+    }
+    let marker = bin.join(OWNER);
+    if fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        && link_owner(&marker).is_some()
+    {
+        fs::remove_file(&marker).map_err(|e| io_error(&marker, e))?;
+    }
+    Ok(())
 }
 
 /// Windows user PATH value transform. Pure and fixture-testable off Windows.

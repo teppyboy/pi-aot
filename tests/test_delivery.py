@@ -205,7 +205,7 @@ def _seed_registered_profile(s, profile_id):
     state_root = Path(s.env()["XDG_DATA_HOME"]) / "pi-aot"
     profile = state_root / "profiles" / profile_id
     profile.mkdir(parents=True)
-    (profile / "owned.txt").write_text("owned\n", encoding="utf-8")
+    (profile / "active.json").write_text('{"schema":1,"current":null,"previous":null}\n', encoding="utf-8")
     records = [
         {
             "id": profile_id,

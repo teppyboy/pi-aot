@@ -94,7 +94,20 @@ pub fn profiles() -> Result<Vec<Profile>> {
     Ok(out)
 }
 
+// Stale siblings cannot be direct-shim targets, but must not block removal.
+pub(crate) fn remaining_profiles(global: &Path, p: &Profile) -> Result<Vec<Profile>> {
+    Ok(load(global)?
+        .into_values()
+        .filter(|record| record.id != p.id)
+        .filter_map(|record| resolve_record(global, record).ok())
+        .collect())
+}
+
 pub fn remove(p: &Profile) -> Result<bool> {
+    remove_with(p, |_| Ok(()))
+}
+
+pub(crate) fn remove_with(p: &Profile, cleanup: impl FnOnce(bool) -> Result<()>) -> Result<bool> {
     let global = state_root()?;
     let _guard = acquire_registry(&global)?;
     let mut records = load(&global)?;
@@ -102,6 +115,8 @@ pub fn remove(p: &Profile) -> Result<bool> {
         return Ok(false);
     }
     crate::shim::detach(&global, p)?;
+    // Keep the registration as the retry token until all cleanup succeeds.
+    cleanup(records.is_empty())?;
     store(&global, &records)?;
     Ok(records.is_empty())
 }

@@ -7,6 +7,8 @@ use crate::model::{Command, Compiler, Decision, Error, Mode, Outcome, Profile, R
 use crate::profile::install_state_root;
 use crate::{fetch, observe, policy, registry, rollback, scheduler, shim, store};
 
+mod uninstall;
+
 const COMPILER_FILE: &str = "compiler.json";
 const PENDING_FILE: &str = "pending.json";
 const COMPILERS_DIR: &str = "compilers";
@@ -39,12 +41,8 @@ pub fn manage(cmd: Command, p: &Profile, sync: SyncFn) -> Result<Outcome> {
             }
             Ok(Outcome::Exit(0))
         }
-        Command::ShimUninstall => {
-            let root = registry::state_root()?;
-            shim::set_shim(&root, false)?;
-            Ok(Outcome::Exit(0))
-        }
-        Command::Uninstall => uninstall(p),
+        Command::ShimUninstall => uninstall_shim(),
+        Command::Uninstall => uninstall::remove(p),
         Command::Daily => run_daily(sync),
     }
 }
@@ -456,49 +454,8 @@ fn status(p: &Profile) -> Result<Outcome> {
     Ok(Outcome::Exit(0))
 }
 
-fn owned_profile_state(p: &Profile, global: &Path) -> Result<Option<PathBuf>> {
-    let expected = global.join("profiles").join(&p.id);
-    if p.state_root != expected {
-        return Err(manage_err(
-            "refusing to remove state outside the owned profile root",
-        ));
-    }
-    match fs::symlink_metadata(&p.state_root) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(io_err(&p.state_root, err)),
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            Err(manage_err("profile state root must be a private directory"))
-        }
-        Ok(_) => Ok(Some(p.state_root.clone())),
-    }
-}
-
-fn uninstall(p: &Profile) -> Result<Outcome> {
-    let _guard = acquire(&install_state_root(p))?;
-    let mut remaining = registry::profiles()?;
-    if !remaining.iter().any(|registered| registered.id == p.id) {
-        return Err(manage_err("refusing to remove an unregistered profile"));
-    }
-    let global = registry::state_root()?;
-    let state = owned_profile_state(p, &global)?;
-    let _leases = state.as_deref().map(store::lock_for_removal).transpose()?;
-    remaining.retain(|registered| registered.id != p.id);
-    if !remaining.is_empty() {
-        shim::select_direct(&global, &remaining)?;
-    }
-    let final_removal = registry::remove(p)?;
-    if let Some(state) = state {
-        fs::remove_dir_all(&state).map_err(|err| io_err(&state, err))?;
-    }
-    if final_removal {
-        scheduler::configure(&global, false)?;
-        shim::set_shim(&global, false)?;
-    }
-    println!("removed pi-aot profile {}", p.id);
-    println!(
-        "upstream Pi left untouched at {}; remove the pi-aot package with its installer",
-        p.upstream.executable.display()
-    );
+pub(crate) fn uninstall_shim() -> Result<Outcome> {
+    shim::set_shim(&registry::state_root()?, false)?;
     Ok(Outcome::Exit(0))
 }
 

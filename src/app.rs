@@ -25,45 +25,52 @@ fn invocation_args(args: &[OsString]) -> &[OsString] {
 }
 
 fn dispatch_manage(env: &Env, args: &[OsString], cmd: Command) -> Result<Outcome> {
+    let explicit = manager_options(args, cmd)?;
     if cmd == Command::Daily {
         return manage::run_daily(reconcile::reconcile);
     }
-    let explicit = upstream_override(args, cmd)?;
+    if cmd == Command::ShimUninstall {
+        return manage::uninstall_shim();
+    }
     let upstream = resolve::resolve(env, explicit.as_deref())?;
     let profile = profile::select(env, &upstream, args)?;
     manage::manage(cmd, &profile, reconcile::reconcile)
 }
 
-fn upstream_override(args: &[OsString], cmd: Command) -> Result<Option<PathBuf>> {
-    if cmd != Command::Setup {
-        return Ok(None);
-    }
+fn manager_options(args: &[OsString], cmd: Command) -> Result<Option<PathBuf>> {
+    let shim = matches!(cmd, Command::ShimInstall | Command::ShimUninstall);
+    let mut options = args.iter().skip(if shim { 2 } else { 1 });
     let mut explicit = None;
-    let mut index = 0;
-    while index < args.len() {
-        let Some(text) = args[index].to_str() else {
-            index += 1;
-            continue;
-        };
-        if text == "--" {
-            break;
-        }
-        if text == "--upstream" {
-            let value = args
-                .get(index + 1)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| Error::new("app", "--upstream requires a path"))?;
-            explicit = Some(PathBuf::from(value.as_os_str()));
-            index += 2;
-            continue;
-        }
-        if let Some(value) = text.strip_prefix("--upstream=") {
-            if value.is_empty() {
-                return Err(Error::new("app", "--upstream requires a path"));
+    while let Some(arg) = options.next() {
+        let path =
+            |value: &&OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
+        match arg.to_str() {
+            Some("--agent-dir") if cmd != Command::Daily => {
+                options
+                    .next()
+                    .filter(path)
+                    .ok_or_else(|| Error::new("app", "--agent-dir requires a directory"))?;
             }
-            explicit = Some(PathBuf::from(value));
+            Some("--upstream") if cmd == Command::Setup => {
+                explicit =
+                    Some(PathBuf::from(options.next().filter(path).ok_or_else(
+                        || Error::new("app", "--upstream requires a path"),
+                    )?));
+            }
+            Some(text) if cmd == Command::Setup && text.starts_with("--upstream=") => {
+                let value = &text["--upstream=".len()..];
+                if value.is_empty() {
+                    return Err(Error::new("app", "--upstream requires a path"));
+                }
+                explicit = Some(PathBuf::from(value));
+            }
+            _ => {
+                return Err(Error::new(
+                    "app",
+                    "unexpected manager argument; use pi-aot run -- for Pi commands",
+                ))
+            }
         }
-        index += 1;
     }
     Ok(explicit)
 }
@@ -255,6 +262,25 @@ mod tests {
     }
 
     #[test]
+    fn manager_operands() {
+        for items in [
+            &["uninstall", "npm:pkg"][..],
+            &["rollback", "--", "extra"],
+            &["setup", "--upstream=/explicit", "extra"],
+            &["status", "--upstream", "path"],
+            &["daily", "--agent-dir", "dir"],
+            &["shim", "uninstall", "extra"],
+            &["uninstall", "--agent-dir", "--unknown"],
+        ] {
+            let argv = args(items);
+            let Route::Manage(cmd) = route::classify(&argv) else {
+                panic!()
+            };
+            assert!(manager_options(&argv, cmd).is_err(), "{items:?}");
+        }
+    }
+
+    #[test]
     fn dispatch_boundaries() {
         assert!(invocation_args(&args(&["run"])).is_empty());
         let tmp = tempfile::tempdir().unwrap();
@@ -265,7 +291,11 @@ mod tests {
         );
         assert!(!enrolled(&env, &profile));
         assert_eq!(
-            upstream_override(&args(&["setup", "--upstream=/explicit"]), Command::Setup).unwrap(),
+            manager_options(
+                &args(&["setup", "--agent-dir", "dir", "--upstream=/explicit"]),
+                Command::Setup
+            )
+            .unwrap(),
             Some(PathBuf::from("/explicit"))
         );
     }

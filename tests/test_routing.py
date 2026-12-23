@@ -192,6 +192,21 @@ class RoutingContractTests(unittest.TestCase):
                 "run cargo build --release --locked"
             )
 
+    def test_uninstall_operand_is_not_profile_removal(self):
+        with sandbox() as s:
+            _write_official(s)
+            _enroll(s)
+            registry = _state_root(s) / "registry.json"
+            before = registry.read_bytes()
+            args = ["uninstall", "npm:pkg"]
+            result = _run(s, [LAUNCHER, *args], agent="a")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"npm:pkg", result.stderr)
+            self.assertEqual(registry.read_bytes(), before)
+            self.assertEqual(_records(s), [])
+            _run(s, [LAUNCHER, "run", "--", *args], agent="a")
+            self.assertEqual([r["argv"] for r in _records(s)], [_encoded_args(args)])
+
     def test_matrix(self):
         with sandbox() as s:
             _write_official(s)

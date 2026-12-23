@@ -175,21 +175,24 @@ fn download_https(url: &str, limit: u64, token: Option<&str>) -> Result<Vec<u8>>
     }
     let status = response.status().as_u16();
     if status != 200 {
-        return Err(Error::new(
-            "fetch",
-            format!(
-                "Canary {} returned HTTP {status}; API requests remaining: {:?}",
-                if url == RELEASE_URL {
-                    "metadata"
-                } else {
-                    "asset"
-                },
-                response
-                    .headers()
-                    .get("x-ratelimit-remaining")
-                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            ),
-        ));
+        let resource = if url == RELEASE_URL {
+            "metadata"
+        } else {
+            "asset"
+        };
+        let remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        let mut detail = format!("Canary {resource} returned HTTP {status}");
+        if let Some(n) = remaining {
+            detail.push_str(&format!("; API requests remaining: {n}"));
+        }
+        if remaining == Some(0) || status == 429 {
+            detail.push_str("; rate limited, try again later");
+        }
+        crate::cli::diagnostic(&detail);
+        return Err(Error::new("fetch", detail));
     }
     if let Some(length) = response.body().content_length() {
         if length > limit {

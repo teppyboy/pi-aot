@@ -101,11 +101,7 @@ impl Inputs<'_> {
             let _ = fs::remove_file(&executable);
             return Err(Error::new(
                 "compile",
-                format!(
-                    "native build failed ({}): {}",
-                    output.status,
-                    excerpt(&output.stderr)
-                ),
+                child_failure("native build", &output),
             ));
         }
 
@@ -186,11 +182,7 @@ impl Inputs<'_> {
         if !output.status.success() {
             return Err(Error::new(
                 "compile",
-                format!(
-                    "adapter {op:?} failed ({}): {}",
-                    output.status,
-                    excerpt(&output.stderr)
-                ),
+                child_failure(&format!("adapter {op:?}"), &output),
             ));
         }
         if output.stdout.len() > MAX_OUTPUT_BYTES {
@@ -244,21 +236,14 @@ impl Inputs<'_> {
         if !output.status.success() {
             return Err(Error::new(
                 "compile",
-                format!(
-                    "bun --revision failed ({}): {}",
-                    output.status,
-                    excerpt(&output.stderr)
-                ),
+                child_failure("bun --revision", &output),
             ));
         }
         let revision = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if revision != expected.revision {
             return Err(Error::new(
                 "compile",
-                format!(
-                    "compiler revision {revision:?} does not match snapshot revision {:?}",
-                    expected.revision
-                ),
+                "compiler revision does not match snapshot revision",
             ));
         }
         Ok(())
@@ -354,6 +339,7 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
             _ if reason.starts_with("ENOSPC:") => "not enough disk space to stage Pi",
             _ => "adapter failure; set PI_AOT_DEBUG=1 for details",
         };
+        crate::cli::diagnostic(safe);
         return Err(Error::new(phase, safe));
     }
     let cli = reply
@@ -422,6 +408,18 @@ fn run(mut cmd: Command, stdin_bytes: Option<&[u8]>) -> Result<Output> {
     child
         .wait_with_output()
         .map_err(|err| Error::new("compile", format!("wait for subprocess: {err}")))
+}
+
+fn child_failure(operation: &str, output: &Output) -> String {
+    if std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        eprintln!("pi-aot: debug: {operation}: {:?}", excerpt(&output.stderr));
+    }
+    let reason = format!(
+        "{operation} failed ({}); set PI_AOT_DEBUG=1 for details",
+        output.status
+    );
+    crate::cli::diagnostic(&reason);
+    reason
 }
 
 fn excerpt(bytes: &[u8]) -> String {
@@ -798,6 +796,7 @@ exit 0
         env("PI_AOT_TEST_FAIL", "1");
         let err = inputs.compile(&request, &prepared).unwrap_err();
         assert_eq!(err.phase, "compile");
+        assert!(!err.cause.contains("synthetic native build failure"));
         assert!(err
             .to_string()
             .contains("native build failed (exit status: 77)"));

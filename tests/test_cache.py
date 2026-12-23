@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -539,11 +541,11 @@ class Harness:
     def setup(self, answer="y"):
         args = [str(self.s.mock_tty), "--input", answer, "--", str(self.launcher)]
         args += ["setup", "--upstream", str(self.s.wrapper)]
-        return self.s.run(args, agent="a", timeout=60)
+        return self.s.run(args, agent="a", timeout=60, NO_COLOR="1")
 
     def rebuild(self, answer="y"):
         args = [str(self.s.mock_tty), "--input", answer, "--", str(self.launcher), "rebuild"]
-        return self.s.run(args, agent="a", timeout=60)
+        return self.s.run(args, agent="a", timeout=60, NO_COLOR="1")
 
     def rollback(self):
         return self.s.run([str(self.launcher), "rollback"], agent="a", timeout=60)
@@ -576,11 +578,109 @@ class Harness:
 
 
 class CacheContractTests(unittest.TestCase):
+    def assert_build(self, output, outcome, count=None):
+        finals = re.findall(r"(?m)^[ \t]*(Ready|Reused|Pending|Official|Failed)\b(.*)$", output)
+        self.assertEqual([name for name, _ in finals], [outcome], output)
+        detail = finals[0][1]
+        self.assertRegex(detail, r"\d\s*(?:ms|s)\b")
+        if count is not None:
+            self.assertRegex(detail, rf"\b{count} embedded\b")
+
+    def test_build_transcript(self):
+        with sandbox() as s:
+            h = Harness(s)
+            output = h.setup_ok().stdout
+            self.assert_build(output, "Ready", 3)
+            cursor = 0
+            for label in ("Prepare", "Compile", "Smoke", "Consent", "Approve this probe? [y/N] ",
+                          "Validate", "Activate", "Ready"):
+                cursor = output.index(label, cursor) + len(label)
+            self.assertNotIn("global:", output)
+            self.assertNotIn("Local  extensions/", output)
+            self.assertIn("Local = extensions/", output)
+            for name in ("Local", str(h.agent_dir), "extensions/", "ext-a/index.js", "ext-b/index.js"):
+                self.assertIn(name, output)
+            self.assertNotIn("pi-aot trace", output)
+            self.assert_build(h.setup_ok().stdout, "Reused", 3)
+            rebuilt = h.rebuild().stdout
+            self.assertNotIn("Approve this probe?", rebuilt)
+            self.assertIn("Validate", rebuilt)
+            self.assert_build(rebuilt, "Ready", 3)
+            h.set_control(bad_anchor=True)
+            failed = h.rebuild()
+            self.assertEqual(failed.returncode, 1)
+            self.assert_build(failed.stdout, "Failed")
+
+    def test_trace_streams(self):
+        with sandbox() as s:
+            h = Harness(s)
+            h.setup_ok()
+            env = dict(TERM="xterm", PI_AOT_TRACE="1", PI_AOT_TEST_PRIVATE_VALUE="secret-canary")
+            proc = s.run([str(h.launcher), "rebuild"], agent="a", **env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "")
+            self.assertNotIn("\x1b", proc.stderr)
+            self.assert_build(proc.stderr, "Ready", 3)
+            trace = [line for line in proc.stderr.splitlines() if line.startswith("pi-aot trace")]
+            self.assertTrue(trace, proc.stderr)
+            self.assertRegex("\n".join(trace), r"phase=Compile duration_ms=\d+ next=Smoke")
+            for secret in (str(s.root), "global-sentinel", "secret-canary", h.pid):
+                self.assertNotIn(secret, proc.stderr)
+
+    def test_exact_rpc(self):
+        with sandbox() as s:
+            h = Harness(s)
+            h.setup_ok()
+            rpc = s.run([str(h.launcher), "run", "--", "--mode", "rpc", "argv-canary"],
+                        agent="a", input='{"type":"get_commands","id":"rpc-canary"}\n',
+                        PI_AOT_REGISTRATION_FILE=s.root / "registration.json", PI_AOT_TRACE="1")
+            self.assertEqual(rpc.returncode, 0, rpc.stderr)
+            self.assertEqual(rpc.stdout, '{"type": "response", "command": "get_commands", '
+                             '"id": "rpc-canary", "success": true, "data": {"commands": []}}\n')
+            self.assertNotIn("canary", rpc.stderr)
+
+    def test_terminal_policy(self):
+        with sandbox() as s:
+            h = Harness(s)
+            h.setup_ok()
+            for term, no_color, color in (("xterm", "", True), ("dumb", "", False), ("xterm", "1", False)):
+                with self.subTest(term=term, no_color=no_color):
+                    proc = s.run([str(s.mock_tty), "--", str(h.launcher), "rebuild"],
+                                 agent="a", TERM=term, NO_COLOR=no_color, COLUMNS=32)
+                    self.assertEqual(proc.returncode, 0, proc.stdout)
+                    plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+                    self.assertEqual(plain != proc.stdout, color)
+                    self.assertNotIn("\x1b", plain)
+                    self.assert_build(plain, "Ready", 3)
+            status = s.run([str(h.launcher), "status"], agent="a", TERM="xterm", COLUMNS=32)
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertNotIn("\x1b", status.stdout)
+            self.assertNotRegex(status.stdout, r"(?m)^upstream:.* (?:executable|package|version)=")
+            self.assertIn(str(s.wrapper), status.stdout)
+
+    def test_default_refusal(self):
+        with sandbox() as s:
+            h = Harness(s)
+            for answer in ("\n", "\x04"):
+                proc = h.setup(answer)
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+                self.assert_build(proc.stdout, "Pending")
+                self.assertFalse((h.state_root / "consent.json").exists())
+            proc = subprocess.run([h.launcher, "rebuild"], cwd=s.work, env=s.env("a"),
+                                  start_new_session=True, input="y\n", text=True,
+                                  capture_output=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assert_build(proc.stderr, "Pending")
+            self.assertFalse((h.state_root / "consent.json").exists())
+
     def test_counts(self):
         with sandbox() as s:
             h = Harness(s)
             h.setup_ok()
             self.assertEqual(h.compile_count(), 1, "initial setup compiles once")
+            reused = h.setup_ok()
+            self.assertRegex(reused.stdout, r"Reused.*3 embedded")
+            self.assertNotIn("Compile", reused.stdout)
             self.assertEqual(len(h.prepare_events()), 1)
 
             h.reset_logs()
@@ -661,9 +761,15 @@ class CacheContractTests(unittest.TestCase):
         with sandbox() as s:
             h = Harness(s)
             h.set_control(attributed_failure="ext-b", persistent=False)
-            h.setup_ok()
+            proc = h.setup_ok()
+            self.assert_build(proc.stdout, "Ready", 2)
             self.assertEqual(h.compile_count(), 1)
             self.assertEqual(len(h.prepare_events()), 2, "setup excluded one runtime-only entry")
+            # The mock terminal merges both streams.
+            self.assertRegex(
+                proc.stdout + proc.stderr,
+                r"(?s)Prepare.*Retry.*Compile.*Smoke.*Consent.*Validate.*Activate.*Ready.*2 embedded",
+            )
             status = h.status()
             self.assertEqual(status.returncode, 0, status.stderr)
             self.assertIn("automatic", status.stdout)
@@ -864,6 +970,9 @@ class CacheContractTests(unittest.TestCase):
             h.reset_logs()
             proc = h.setup("y")
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertRegex(proc.stdout, r"(?s)Validate.*Official.*validation could not verify")
+            self.assertNotIn("Activate", proc.stdout)
+            self.assert_build(proc.stdout, "Official")
             self.assertEqual(h.compile_count(), 1, "candidate built before unlocalized probe failure")
             self.assertTrue((h.state_root / "pending.json").is_file())
             candidate = h.read_log(h.candidate_log)
@@ -881,6 +990,9 @@ class CacheContractTests(unittest.TestCase):
             h = Harness(s)
             refused = h.setup("n")
             self.assertEqual(refused.returncode, 0, refused.stderr)
+            self.assertIn("Pending", refused.stdout)
+            self.assertNotIn("Activate", refused.stdout)
+            self.assert_build(refused.stdout, "Pending")
             self.assertIn("not a sandbox", refused.stdout)
             self.assertIn("Approve this probe?", refused.stdout)
             self.assertEqual(h.compile_count(), 1)
@@ -893,6 +1005,7 @@ class CacheContractTests(unittest.TestCase):
             h.reset_logs()
             approved = h.setup("y")
             self.assertEqual(approved.returncode, 0, approved.stderr)
+            self.assertRegex(approved.stdout, r"(?s)Validate.*Activate.*Ready.*3 embedded")
             self.assertEqual(h.compile_count(), 1)
             self.assertFalse((h.state_root / "pending.json").is_file())
             self.assertTrue((h.state_root / "consent.json").is_file())

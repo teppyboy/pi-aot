@@ -82,7 +82,8 @@ if args and args[0].endswith("main.js"):
         pi_cli = package_root / "dist/bun/cli.js"
         pi_text = pi_cli.read_text(encoding="utf-8") if pi_cli.is_file() else "missing"
         token = hashlib.sha256(pi_text.encode()).hexdigest()[:12]
-        (stage / ".synthetic-build.json").write_text(
+        (stage / ".pi-aot-stage").write_text("pi-aot-v1")
+        (stage / "package.json").write_text(
             json.dumps({"profile": profile, "token": token}),
             encoding="utf-8",
         )
@@ -98,7 +99,7 @@ if args and args[0].endswith("main.js"):
     sys.exit(0)
 
 if args and args[0] == "build":
-    state = json.loads(pathlib.Path(".synthetic-build.json").read_text(encoding="utf-8"))
+    state = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
     log({"kind": "build", "profile": state["profile"], "args": args, "cwd": os.getcwd()})
     out = None
     for index, arg in enumerate(args):
@@ -393,7 +394,16 @@ class ProfilesContractTests(unittest.TestCase):
         self.assertIn("not a sandbox", lower)
         self.assertIn("filesystem", lower)
         self.assertIn("network", lower)
-        self.assertIn("[y/n]", lower)
+        self.assertEqual(text.count("Approve this probe? [y/N] "), 1)
+
+    def test_empty_scope(self):
+        with sandbox() as s:
+            h = Harness(s)
+            proc = h.setup("b")
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            self.assertNotIn("Approve this probe?", proc.stdout)
+            self.assertRegex(proc.stderr, r"(?m)^\s*Ready\b.*\b0 embedded\b")
+            self.assertFalse((h.profile_state("b") / "consent.json").exists())
 
     def test_siblings(self):
         with sandbox() as s:
@@ -701,6 +711,45 @@ class ProfilesContractTests(unittest.TestCase):
             cleared = h.launch("a", "--print", "after-rebuild")
             self.assertEqual(cleared.returncode, 0, cleared.stdout + cleared.stderr)
             self.assertIn("candidate:", cleared.stdout)
+
+    def test_pending_compiler_retry(self):
+        with sandbox() as s:
+            h = Harness(s)
+            h.make_entry("a", "synthetic-pending.ts")
+            setup = h.setup("a", interactive="y")
+            self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+            state = h.profile_state("a")
+            selected = state / "compiler.json"
+            original = json.loads(selected.read_text())
+            revision = BUN_REVISION + "-next"
+            source = h.compiler.read_text().replace(BUN_REVISION, revision)
+            digest = hashlib.sha256(source.encode()).hexdigest()
+            path = _write(h.state_root() / "compilers" / digest / "bun", source, True)
+            target = dict(path=str(path), revision=revision, digest=digest)
+            pending = state / "pending-compiler.json"
+            pending.write_text("{}")
+            self.assertIn("pending compiler: invalid", h.status("a").stdout)
+            pending.write_text(json.dumps(target))
+            self.assertIn("pending compiler: verified", h.status("a").stdout)
+            h.make_entry("a", "synthetic-changed.ts")
+            denied = h.setup("a", interactive="n")
+            self.assertEqual(denied.returncode, 0, denied.stdout + denied.stderr)
+            self.assertEqual(json.loads(selected.read_text()), original)
+            self.assertEqual(json.loads(pending.read_text()), target)
+            self.assertIn("probe approval required", h.status("a").stdout)
+            record = state / "pending.json"
+            data = json.loads(record.read_text())
+            data["reason"] = "private-marker\x1b[31m"
+            record.write_text(json.dumps(data))
+            self.assertIn("validation incomplete", h.status("a").stdout)
+            self.assertNotIn("private-marker", h.status("a").stdout)
+            record.write_text("{}")
+            self.assertIn("pending: invalid", h.status("a").stdout)
+            retry = h.rebuild("a", "y")
+            self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+            self.assertEqual(json.loads(selected.read_text()), target)
+            self.assertFalse(pending.exists())
+            self.assertFalse(record.exists())
 
     def test_pending_consent_after_retarget(self):
         self._check_pending_consent_after_retarget()

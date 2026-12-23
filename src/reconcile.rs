@@ -10,16 +10,18 @@ use crate::model::{
 };
 use crate::{consent, keys, observe, policy, probe, rollback, store};
 
-const PENDING_FILE: &str = "pending.json";
+pub(crate) const PENDING_COMPILER: &str = "pending-compiler.json";
+pub(crate) const PENDING_FILE: &str = "pending.json";
 const STAGE_DIR: &str = "stage";
 const BUNDLE_DIR: &str = "bundles";
 
-#[derive(serde::Serialize)]
-struct Pending<'a> {
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending<S> {
     schema: u32,
-    native: &'a str,
-    probe: &'a str,
-    reason: &'a str,
+    native: S,
+    probe: S,
+    reason: S,
 }
 
 fn ensure_dir(path: &Path) -> Result<()> {
@@ -122,8 +124,8 @@ fn write_pending(p: &Profile, k: &Keys, reason: &str) -> Result<()> {
     ensure_dir(&p.state_root)?;
     let bytes = serde_json::to_vec(&Pending {
         schema: 1,
-        native: &k.native,
-        probe: &k.probe,
+        native: k.native.as_str(),
+        probe: k.probe.as_str(),
         reason,
     })
     .map_err(|err| Error::new("reconcile", format!("encode pending state: {err}")))?;
@@ -149,8 +151,57 @@ fn write_pending(p: &Profile, k: &Keys, reason: &str) -> Result<()> {
     Ok(())
 }
 
-fn clear_pending(p: &Profile) -> Result<()> {
+pub(crate) fn pending_state(p: &Profile) -> Result<&'static str> {
     let path = p.state_root.join(PENDING_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok("none"),
+        Err(err) => {
+            return Err(Error::new(
+                "reconcile",
+                format!("inspect pending state: {err}"),
+            ))
+        }
+        Ok(meta) if !meta.is_file() || meta.len() > 65536 => return Ok("invalid"),
+        Ok(_) => {}
+    }
+    let bytes = fs::read(path)
+        .map_err(|err| Error::new("reconcile", format!("read pending state: {err}")))?;
+    let Ok(record) = serde_json::from_slice::<Pending<String>>(&bytes) else {
+        return Ok("invalid");
+    };
+    if record.schema != 1
+        || ![record.native, record.probe]
+            .iter()
+            .all(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok("invalid");
+    }
+    Ok(match record.reason.as_str() {
+        "daily mode never runs user probes" => "present (daily validation deferred)",
+        "probe approval required" => "present (probe approval required)",
+        "inputs changed before probe" | "inputs changed before publish" => {
+            "present (inputs changed)"
+        }
+        "probe approval became stale" | "probe approval became stale before publish" => {
+            "present (approval stale)"
+        }
+        "attributed probe failure requires exclusion retry" => "present (exclusion retry required)",
+        _ => "present (validation incomplete)",
+    })
+}
+
+pub(crate) fn clear_pending(p: &Profile) -> Result<()> {
+    remove_pending(p, PENDING_FILE)?;
+    remove_pending(p, PENDING_COMPILER)?;
+    #[cfg(unix)]
+    File::open(&p.state_root)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|err| Error::new("reconcile", format!("sync profile state: {err}")))?;
+    Ok(())
+}
+
+fn remove_pending(p: &Profile, name: &str) -> Result<()> {
+    let path = p.state_root.join(name);
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(Error::new(

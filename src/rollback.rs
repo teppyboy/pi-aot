@@ -67,7 +67,7 @@ fn rollback_err(op: &str, err: impl std::fmt::Display) -> Error {
     Error::new("rollback", format!("{op}: {err}"))
 }
 
-fn is_lower_hex_64(text: &str) -> bool {
+pub(crate) fn is_lower_hex_64(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -232,7 +232,7 @@ fn hash_file(path: &Path) -> Result<String> {
         .collect())
 }
 
-fn validate_compiler(compiler: &Compiler) -> Result<()> {
+pub(crate) fn validate_compiler(compiler: &Compiler) -> Result<()> {
     if compiler.path.as_os_str().is_empty()
         || compiler.revision.is_empty()
         || !is_lower_hex_64(&compiler.digest)
@@ -373,6 +373,7 @@ pub fn rollback(g: &Guard, p: &Profile, s: &Snapshot) -> Result<Decision> {
         return Ok(Decision::Official);
     }
 
+    let had_previous = previous.is_some();
     let valid_previous =
         previous.filter(|candidate| validate_previous(candidate, p, s, &hold).is_ok());
 
@@ -410,6 +411,7 @@ pub fn rollback(g: &Guard, p: &Profile, s: &Snapshot) -> Result<Decision> {
             hold.interrupted = false;
             write_hold(&root, &hold)?;
             crate::shim::refresh_direct(p, &previous)?;
+            crate::reconcile::clear_pending(p)?;
             Ok(Decision::Active(Box::new(previous)))
         }
         None => {
@@ -429,6 +431,10 @@ pub fn rollback(g: &Guard, p: &Profile, s: &Snapshot) -> Result<Decision> {
                         previous: None,
                     },
                 )?;
+            }
+            // A rejected retained build is not a successful compiler rollback.
+            if !had_previous {
+                crate::reconcile::clear_pending(p)?;
             }
             Ok(Decision::Official)
         }
@@ -706,7 +712,10 @@ mod tests {
             store::publish(&guard, &c, s).unwrap();
         }
         fs::create_dir(p.state_root.join("compiler.json")).unwrap();
+        let pending = p.state_root.join("pending-compiler.json");
+        fs::write(&pending, b"pending").unwrap();
         assert!(rollback(&guard, &p, &now).is_err());
+        assert!(pending.exists());
         drop(guard);
         let _guard = lock::acquire(&root.join("install-state")).unwrap();
         assert!(store::current(&p).unwrap().is_none());
@@ -739,7 +748,10 @@ mod tests {
         let g2 = store::current(&p).unwrap().unwrap();
         select_compiler(&p, &c2);
 
+        let pending = p.state_root.join("pending-compiler.json");
+        fs::write(&pending, b"pending").unwrap();
         let decision = rollback(&guard, &p, &s2).unwrap();
+        assert!(!pending.exists());
         assert_eq!(decision, Decision::Active(Box::new(g1.clone())));
         assert_eq!(store::current(&p).unwrap().unwrap().id, g1.id);
         assert_eq!(store::previous(&p).unwrap().unwrap().id, g2.id);
@@ -800,8 +812,10 @@ mod tests {
         store::publish(&guard, &cb, &s2).unwrap();
         select_compiler(&p, &c2);
         fs::remove_file(&c1.path).unwrap();
-
+        let pending = p.state_root.join("pending-compiler.json");
+        fs::write(&pending, b"pending").unwrap();
         let decision = rollback(&guard, &p, &s2).unwrap();
+        assert!(pending.exists());
         assert_eq!(decision, Decision::Official);
         assert!(store::current(&p).unwrap().is_none());
         assert_eq!(

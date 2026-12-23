@@ -99,7 +99,7 @@ def _extract_tgz(archive, destination):
         target.chmod(mode or 0o644)
 
 
-def _stage_release(root, binary_bytes, adapter_bytes, version="0.1.2"):
+def _stage_release(root, binary_bytes, adapter_bytes, version="0.1.3"):
     root = Path(root)
     binary = root / "bin" / "pi-aot"
     binary.parent.mkdir(parents=True, exist_ok=True)

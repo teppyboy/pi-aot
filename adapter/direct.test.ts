@@ -57,7 +57,7 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64")("compiled di
     json(path, {});
     const st = statSync(path, { bigint: true });
     const metadata = { identity: `${st.dev}:${st.ino}`, modified_ns: JSON.rawJSON(String(st.mtimeNs)), size: 2 };
-    const snapshot = { profile, compiler, adapter_version: "0.1.1-direct.1", target: { os: "linux", arch: "x86_64" }, install_epoch: 0,
+    const snapshot = { profile, compiler, adapter_version: "0.1.2-direct.1", target: { os: "linux", arch: "x86_64" }, install_epoch: 0,
       config_digest: hash("pi-aot-observe-v1"), watched_paths: [{ path, metadata }], entries: [] };
     const candidate = { profile, snapshot, executable, stage, validation: { trusted_smoke: true, verdict: "Verified" } };
     json(join(stage, ".pi-aot-generation.json"), { schema: 1, generation: { id: current, candidate } });

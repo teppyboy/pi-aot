@@ -193,6 +193,7 @@ fn ensure_compiler(p: &Profile, allow_fetch: bool) -> Result<Compiler> {
             .read_to_string(&mut token)
             .map_err(|_| manage_err("cannot read CI download credential"))?;
     }
+    eprintln!("pi-aot: checking Bun Canary and downloading it if needed...");
     let fetched = fetch::fetch_authenticated(
         &current_target(),
         &global.join(COMPILERS_DIR),
@@ -233,6 +234,10 @@ fn setup(p: &Profile, sync: SyncFn) -> Result<Outcome> {
     if let Err(err) = scheduler::configure(&global, true) {
         eprintln!("pi-aot: {err}");
     }
+    eprintln!(
+        "pi-aot: checking Pi and building if needed with Bun {}...",
+        compiler.revision
+    );
     match sync(&guard, p, Mode::Setup)? {
         Decision::Pending => {
             eprintln!("pi-aot: validation pending; run `pi-aot rebuild` interactively");
@@ -240,9 +245,10 @@ fn setup(p: &Profile, sync: SyncFn) -> Result<Outcome> {
         Decision::Active(generation) => {
             shim::refresh_direct(p, &generation)?;
             clear_pending(p)?;
+            eprintln!("pi-aot: setup complete. Run `pi-aot run --` to start Pi.");
         }
         Decision::Approved(_) => clear_pending(p)?,
-        Decision::Official => {}
+        Decision::Official => eprintln!("pi-aot: no AOT build activated; using official Pi"),
     }
     Ok(Outcome::Exit(0))
 }

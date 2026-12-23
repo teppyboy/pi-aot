@@ -76,7 +76,7 @@ sh() { return "$STATUS"; }
                     rc.write_text('# keep')
                 env = {'HOME': str(home), 'SHELL': '/bin/' + shell, 'LATEST': self.latest, 'OS': system,
                        'PATH': os.environ['PATH']}
-                for status in (1, 0, 0):
+                for attempt, status in enumerate((1, 0, 0)):
                     result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,
                                             input=mocks + script, env=dict(env, STATUS=str(status)),
                                             capture_output=True, text=True)
@@ -85,7 +85,7 @@ sh() { return "$STATUS"; }
                         self.assertEqual(rc.read_text() if rc.exists() else '',
                                          '' if shell == 'fish' else '# keep')
                     else:
-                        self.assertIn('new terminal', result.stdout)
+                        self.assertEqual('new terminal' in result.stdout, attempt == 1)
                 body = rc.read_text()
                 self.assertEqual(body.count('# pi-aot'), 1)
                 if shell == 'fish':
@@ -95,6 +95,13 @@ sh() { return "$STATUS"; }
                     path = subprocess.check_output(['sh', '-c', '. "$1"; . "$1"; printf %s "$PATH"',
                                                     'sh', str(rc)], env=env, text=True)
                     self.assertEqual(path, f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
+                rc.unlink()
+                active = dict(env, STATUS='0', PATH=f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
+                result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,
+                                        input=mocks + script, env=active, check=True,
+                                        capture_output=True, text=True)
+                self.assertNotIn('new terminal', result.stdout)
+                self.assertFalse(rc.exists())
 
     @unittest.skipUnless(os.name == 'posix', 'requires sh')
     def test_reject_wrong_release_before_archive_download(self):

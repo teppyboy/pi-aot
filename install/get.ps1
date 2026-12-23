@@ -57,12 +57,16 @@
             $kind = if ($null -eq $raw) { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { $key.GetValueKind('Path') }
             if ($kind.ToString() -notin 'String', 'ExpandString') { throw 'Unexpected user PATH registry type.' }
             $updated = Add-BinPath $raw ($kind -eq 'ExpandString')
-            if ($updated -cne $raw) { $key.SetValue('Path', $updated, $kind) }
+            if ($updated -cne $raw) {
+                $key.SetValue('Path', $updated, $kind)
+                if ((Add-BinPath $env:Path $false) -cne $env:Path) {
+                    Write-Host 'Added pi-aot to your user PATH. Sign out and back in to refresh other apps.'
+                }
+            }
         } finally {
             $key.Dispose()
         }
         $env:Path = Add-BinPath $env:Path $false
-        Write-Host 'Pi AOT is on PATH in this session. Sign out and back in to refresh other apps.'
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force
     }

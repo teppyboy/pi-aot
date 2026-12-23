@@ -87,7 +87,13 @@ $env:Path += ';' + [Environment]::ExpandEnvironmentVariables($raw)
     for attempt in range(2):
         if attempt:
             adapter.unlink()  # A no-op reinstall must not pass.
-        subprocess.run([*shell, script, *arguments], env=env, cwd=root, check=True)
+        result = subprocess.run([*shell, script, *arguments], env=env, cwd=root,
+                                stdout=subprocess.PIPE if attempt else None)
+        if attempt and result.returncode:
+            print(result.stdout.decode(errors='replace'), flush=True)
+        result.check_returncode()
+        if attempt and b'Added pi-aot to' in result.stdout:
+            raise RuntimeError('Reinstall repeated the PATH notice')
         subprocess.run([*shell, probe], env=env, cwd=root, check=True)
     if not adapter.is_file():
         raise RuntimeError('Reinstall did not restore adapter')

@@ -607,8 +607,6 @@ fn help_contains_flag(help: &str, flag: &str) -> bool {
 fn run_checked(exe: &Path, args: &[&str], max_output: usize) -> Result<(Vec<u8>, Vec<u8>)> {
     let scratch = tempfile::tempdir().map_err(|err| Error::new("fetch", err.to_string()))?;
     let mut child = Command::new(exe)
-        .env_clear()
-        .env("HOME", scratch.path())
         .current_dir(scratch.path())
         .args(args)
         .stdin(Stdio::null())

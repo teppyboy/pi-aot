@@ -36,10 +36,6 @@ const WORKER_ENTRIES: &[&str] = &[
     "./src/extensions/codemode/worker.ts",
 ];
 
-/// Variables that inject preload or configuration into a Bun child.
-#[cfg(all(test, unix))]
-const INJECTED_ENV: &[&str] = &["NODE_OPTIONS", "BUN_OPTIONS", "NODE_PATH"];
-
 /// Caller-owned build inputs.
 ///
 /// `adapter` is the bundled adapter entry run by the request's verified Bun.
@@ -99,7 +95,6 @@ impl Inputs<'_> {
             .arg("--outfile")
             .arg(relative)
             .current_dir(&req.stage_dir);
-        clear_injected_env(&mut cmd);
 
         let output = run(cmd, None)?;
         if !output.status.success() {
@@ -107,8 +102,8 @@ impl Inputs<'_> {
             return Err(Error::new(
                 "compile",
                 format!(
-                    "native build failed ({:?}): {}",
-                    output.status.code(),
+                    "native build failed ({}): {}",
+                    output.status,
                     excerpt(&output.stderr)
                 ),
             ));
@@ -186,15 +181,14 @@ impl Inputs<'_> {
             .map_err(|err| Error::new("compile", format!("create neutral directory: {err}")))?;
         let mut cmd = Command::new(&req.bun_path);
         cmd.arg(self.adapter).current_dir(neutral.path());
-        clear_injected_env(&mut cmd);
 
         let output = run(cmd, Some(&payload))?;
         if !output.status.success() {
             return Err(Error::new(
                 "compile",
                 format!(
-                    "adapter failed ({:?}): {}",
-                    output.status.code(),
+                    "adapter {op:?} failed ({}): {}",
+                    output.status,
                     excerpt(&output.stderr)
                 ),
             ));
@@ -246,14 +240,13 @@ impl Inputs<'_> {
             .map_err(|err| Error::new("compile", format!("create neutral directory: {err}")))?;
         let mut cmd = Command::new(&req.bun_path);
         cmd.arg("--revision").current_dir(neutral.path());
-        clear_injected_env(&mut cmd);
         let output = run(cmd, None)?;
         if !output.status.success() {
             return Err(Error::new(
                 "compile",
                 format!(
-                    "bun --revision failed ({:?}): {}",
-                    output.status.code(),
+                    "bun --revision failed ({}): {}",
+                    output.status,
                     excerpt(&output.stderr)
                 ),
             ));
@@ -388,18 +381,7 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
     Ok(())
 }
 
-fn clear_injected_env(cmd: &mut Command) {
-    cmd.env_clear();
-    #[cfg(test)]
-    cmd.envs(
-        std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("PI_AOT_TEST_")),
-    );
-}
-
 fn run(mut cmd: Command, stdin_bytes: Option<&[u8]>) -> Result<Output> {
-    let home = tempfile::tempdir().map_err(|err| Error::new("compile", err.to_string()))?;
-    cmd.env("HOME", home.path())
-        .env("BUN_INSTALL_CACHE_DIR", home.path().join("cache"));
     cmd.stdin(if stdin_bytes.is_some() {
         Stdio::piped()
     } else {
@@ -455,6 +437,9 @@ mod tests {
   printf 'E\tNODE_OPTIONS\t%s\n' "${NODE_OPTIONS-unset}"
   printf 'E\tBUN_OPTIONS\t%s\n' "${BUN_OPTIONS-unset}"
   printf 'E\tNODE_PATH\t%s\n' "${NODE_PATH-unset}"
+  printf 'E\tSystemRoot\t%s\n' "${SystemRoot-unset}"
+  printf 'E\tCUSTOM_BUILD_VAR\t%s\n' "${CUSTOM_BUILD_VAR-unset}"
+  printf 'E\tHOME\t%s\n' "${HOME-unset}"
 } >> "$PI_AOT_TEST_LOG"
 
 if [ "$1" = "--revision" ]; then
@@ -694,6 +679,9 @@ exit 0
         env("NODE_OPTIONS", "--require /synthetic/preload.js");
         env("BUN_OPTIONS", "--preload /synthetic/preload.ts");
         env("NODE_PATH", "/synthetic/node_path");
+        env("SystemRoot", r"C:\Windows");
+        env("CUSTOM_BUILD_VAR", "inherited");
+        env("HOME", root.to_str().unwrap());
 
         env("PI_AOT_TEST_REPLY", &reply(&stage, false));
         let inspect_request = Request {
@@ -721,13 +709,6 @@ exit 0
                 stage,
                 "adapter must run from a neutral cwd"
             );
-            for name in INJECTED_ENV {
-                assert_eq!(
-                    call.env.get(*name).map(String::as_str),
-                    Some("unset"),
-                    "{name} leaked into the adapter"
-                );
-            }
         }
         assert!(
             before
@@ -776,18 +757,20 @@ exit 0
         expected.push(outfile().to_string());
         assert_eq!(build.args, expected);
         assert_eq!(build.cwd, stage.to_string_lossy());
-        for name in INJECTED_ENV {
-            assert_eq!(
-                build.env.get(*name).map(String::as_str),
-                Some("unset"),
-                "{name} leaked into the native build"
-            );
+        for call in &after {
+            for (name, value) in &call.env {
+                assert_eq!(value, &std::env::var(name).unwrap(), "lost {name}");
+            }
+            assert_eq!(call.env.len(), 6);
         }
 
         fs::remove_file(&candidate.executable).unwrap();
         env("PI_AOT_TEST_FAIL", "1");
         let err = inputs.compile(&request, &prepared).unwrap_err();
         assert_eq!(err.phase, "compile");
+        assert!(err
+            .to_string()
+            .contains("native build failed (exit status: 77)"));
         assert!(
             !stage.join(outfile()).exists(),
             "nonzero exit published an output"

@@ -68,6 +68,7 @@ if not re.fullmatch(r"[a-f0-9]{64}", expected) or digest != "sha256:" + expected
 }
 
 setup_path() {
+    case ":${PATH-}:" in *:"$prefix/bin":*) return ;; esac
     shell=${SHELL:-sh}
     entry='case ":${PATH-}:" in
     *:"$HOME/.local/opt/pi-aot/bin":*) ;;
@@ -97,7 +98,7 @@ esac'
     mkdir -p "${rc%/*}"
     if [ ! -f "$rc" ] || ! grep -Fqx "$marker" "$rc"; then
         printf '\n%s\n%s\n' "$marker" "$entry" >> "$rc"
+        printf 'Added pi-aot to PATH in %s. Open a new terminal to use it.\n' "$rc"
     fi
-    printf 'PATH configured in %s. Open a new terminal to use pi-aot.\n' "$rc"
 }
 main "$@"

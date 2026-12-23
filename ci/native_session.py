@@ -58,11 +58,14 @@ def _unix(command, root, env, *, require_prompt=True):
         _, status = os.waitpid(pid, 0)
     if status or (require_prompt and not approved):
         raise RuntimeError(f'rebuild failed or missing consent prompt: {status}: {tail[-2000:]!r}')
+    return tail
 
 
 def rebuild(manager, root, env, *, require_prompt=True):
+    env = dict(env, NO_COLOR='1')
     if os.name != 'nt':
-        _unix([manager, 'rebuild'], root, env, require_prompt=require_prompt)
+        output = _unix([manager, 'rebuild'], root, env, require_prompt=require_prompt)
+        _ready(output)
         return
     # A new console hides both the helper traceback and the manager's stderr.
     log = root / 'rebuild.log'
@@ -72,6 +75,12 @@ def rebuild(manager, root, env, *, require_prompt=True):
                                 creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=630)
     if result.returncode:
         raise RuntimeError(f'Windows rebuild failed: {log.read_bytes()[-4000:]!r}')
+    _ready(log.read_bytes())
+
+
+def _ready(output):
+    if b'\x1b' in output or not re.search(rb'(?m)^[ \t]*Ready\b[^\n]*\b\d+ embedded\b', output):
+        raise RuntimeError('expected plain Ready result with embedded count')
 
 
 def _windows(manager, require_prompt):
@@ -93,7 +102,7 @@ def _windows(manager, require_prompt):
         source = handle('CONIN$')
         buf = c.create_unicode_buffer(65536)
         count = w.DWORD()
-        proc = subprocess.Popen([manager, 'rebuild'])
+        proc = subprocess.Popen([manager, 'rebuild'], stdout=sys.stdout, stderr=sys.stderr)
         try:
             deadline = time.monotonic() + 600
             while proc.poll() is None and time.monotonic() < deadline:
@@ -295,6 +304,8 @@ def verify_session(manager: Path, official: Path, agent: Path, env: dict, root: 
                 child = dict(env, PI_AOT_BENCH_REGISTRATION_FILE=str(registration),
                              PI_AOT_BENCH_LAUNCH_FILE=str(launch), PI_AOT_BENCH_DISPATCH_FILE=str(dispatch))
                 provider.turn = 0
+                if name == 'aot':
+                    child['PI_AOT_TRACE'] = '1'
                 commands = _rpc(command, child, root)
                 if provider.turn != 2:
                     raise ValueError('expected two local provider turns')

@@ -57,8 +57,14 @@ with open('/dev/tty') as tty:
                     conn.close()
                 return [{'name': name, 'source': 'extension'} for name in data['commands']]
 
-            with patch.object(session, '_rpc', rpc), patch.object(session, '_unix'), patch('subprocess.run'):
+            with patch.object(session, '_rpc', rpc), patch.object(session, 'rebuild'):
                 session.verify_session(root / 'manager', root / 'official', agent, env, root)
+
+    def test_native_result(self):
+        session._ready(b'Validate\r\nReady  25 embedded  1.2s\r\n')
+        for output in (b'', b'Pending  25 embedded', b'Ready', b'\x1b[32mReady  25 embedded'):
+            with self.assertRaises(RuntimeError):
+                session._ready(output)
 
     def test_dispatch_requires_every_factory_once(self):
         paths = [str(Path('agent', str(i))) for i in range(25)]

@@ -177,9 +177,9 @@ class QualifyContractTests(unittest.TestCase):
                 self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
                 continue
             self.assertIs(entry["qualified"], True)
-            self.assertEqual(entry["revision"], "accc1d71d9d583dfa3745ac7908cb532435bef42")
-            self.assertEqual(entry["sha256"], "bb483d6008ad7cd5a4048a5bce375e17400aad582a4c304d48e548e8fca89865")
-            self.assertEqual(entry["recordSha256"], "a7096e2a979293d1d609a2bceea634626d25eefa8373d38894a19aaddb3a8c46")
+            self.assertEqual(entry["revision"], "e96a63750aeb18967f644cc476db8fb8580a407c")
+            self.assertEqual(entry["sha256"], "48765d0c9e326a66ad19b3d74ede05dc4b2d179569c9e4e91eafd2e8737836e7")
+            self.assertEqual(entry["recordSha256"], "d55ae7ef16bc3c58293ba88a27139c2ccc4f1d988099ecc697948c9e2f4e460f")
 
 
 if __name__ == "__main__":

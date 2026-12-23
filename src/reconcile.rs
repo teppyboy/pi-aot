@@ -272,6 +272,74 @@ fn embedded(snapshot: &Snapshot, excluded: &[String]) -> Vec<Entry> {
         .collect()
 }
 
+fn dispatch_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str() {
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}")).into();
+        }
+        if let Some(dos) = text
+            .strip_prefix(r"\\?\")
+            .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+        {
+            return Path::new(dos).into();
+        }
+    }
+    path.into()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn dispatch_aliases() {
+    for (source, alias) in [
+        (r"C:\a", r"\\?\C:\a"),
+        (r"\\srv\share\a", r"\\?\UNC\srv\share\a"),
+    ] {
+        assert_eq!(
+            dispatch_path(Path::new(source)),
+            dispatch_path(Path::new(alias))
+        );
+    }
+}
+
+fn active(generation: crate::model::Generation, reused: bool) -> Decision {
+    if !crate::cli::reporting() {
+        return Decision::Active(Box::new(generation));
+    }
+    // Match adapter/patch.ts: ambiguous sources and shared bundles stay runtime-only.
+    let entries = &generation.candidate.snapshot.entries;
+    let mut sources = std::collections::BTreeMap::new();
+    for entry in entries {
+        *sources.entry(dispatch_path(&entry.source)).or_insert(0) += 1;
+    }
+    let mut bundles = std::collections::BTreeMap::new();
+    for entry in entries {
+        if entry.enabled
+            && entry.origin == "global"
+            && sources[&dispatch_path(&entry.source)] == 1
+            && entry.source.is_absolute()
+        {
+            if let Some(bundle) = &entry.bundle {
+                if bundle.is_absolute() && dispatch_path(bundle) != dispatch_path(&entry.source) {
+                    *bundles.entry(dispatch_path(bundle)).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let count = bundles.values().filter(|&&n| n == 1).count();
+    if reused {
+        crate::cli::result("Reused", "existing build active", Some(count));
+    } else {
+        crate::cli::result("Ready", "build active", Some(count));
+    }
+    Decision::Active(Box::new(generation))
+}
+
+fn official(reason: &'static str) -> Decision {
+    crate::cli::result("Official", reason, None);
+    Decision::Official
+}
+
 fn current_fresh(p: &Profile, snapshot: &Snapshot) -> Result<bool> {
     let check = observe::check(p, snapshot)?;
     Ok(!check.rediscover && check.changes.is_empty())
@@ -354,6 +422,11 @@ fn candidate_for(
     );
 
     for attempt in 0..=1 {
+        if attempt == 0 {
+            crate::cli::step("Prepare", "Bundle eligible extensions");
+        } else {
+            crate::cli::step("Retry", "Prepare with one extension left on disk");
+        }
         let reply = inputs.prepare(&prepare)?;
         let failures: Vec<_> = reply
             .failures
@@ -399,10 +472,12 @@ fn candidate_for(
             snapshot.install_epoch,
         )?;
         let final_keys = keys::keys(&prepared_snapshot, &all_embedded);
+        crate::cli::step("Compile", "Build the Pi executable");
         let candidate = inputs.compile(&prepare, &reply)?;
         let mut candidate = candidate;
         candidate.snapshot = prepared_snapshot;
         candidate.keys = final_keys;
+        crate::cli::step("Smoke", "Check startup without user extensions");
         probe::trusted_smoke(&candidate)?;
         candidate.validation.trusted_smoke = true;
         return Ok(Some(candidate));
@@ -424,7 +499,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     let current = store::current(p)?;
     let compiler = observe::read_compiler(p)?;
     if !hold_allows(p, current.as_ref(), &compiler, mode)? {
-        return Ok(Decision::Official);
+        return Ok(official("rollback hold"));
     }
     if mode == Mode::Rebuild {
         policy::clear_automatic(p)?;
@@ -439,9 +514,13 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         {
             // Repair an interrupted activation or a relocated manager before handing off.
             crate::shim::refresh_direct(p, current)?;
-            return Ok(Decision::Active(Box::new(current.clone())));
+            if matches!(mode, Mode::Setup | Mode::UpdateBun | Mode::Daily) {
+                clear_pending(p)?;
+            }
+            return Ok(active(current.clone(), true));
         }
     }
+    crate::cli::step("Inspect", "Check Pi and extension inputs");
     let stage = stage_path(&p.state_root)?;
     let observed = observe::observe(p, None, mode == Mode::Rebuild)?;
     let req = with_compiler(
@@ -502,10 +581,10 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     let selected = embedded(&snapshot, &excluded);
     let k = keys::keys(&snapshot, &selected);
     if rollback::held(p, &k.native)? && mode != Mode::Rebuild {
-        return Ok(Decision::Official);
+        return Ok(official("build held after rollback"));
     }
     if rollback::held_compiler(p, &snapshot.compiler)? && mode != Mode::Rebuild {
-        return Ok(Decision::Official);
+        return Ok(official("compiler held after rollback"));
     }
 
     let cached = if mode == Mode::Rebuild {
@@ -513,7 +592,9 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     } else {
         store::lookup(p, &k.native)?
     };
+    let reused = cached.is_some();
     let mut candidate = if let Some(cached) = cached {
+        crate::cli::step("Load", "Check the cached build");
         let mut candidate = cached.candidate;
         candidate.snapshot = snapshot.clone();
         candidate.keys = k.clone();
@@ -531,7 +612,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
             &inspected,
         )? {
             Some(candidate) => candidate,
-            None => return Ok(Decision::Official),
+            None => return Ok(official("preparation produced no candidate")),
         }
     };
 
@@ -549,16 +630,23 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     if requires_probe {
         if mode == Mode::Daily {
             write_pending(p, &candidate.keys, "daily mode never runs user probes")?;
+            crate::cli::result("Pending", "interactive validation required", None);
             return Ok(Decision::Pending);
         }
+        crate::cli::step("Consent", "Check permission for the probe");
         let decision = consent::authorize(p, &candidate.keys, mode)?;
         let permit = match decision {
             Decision::Approved(permit) => permit,
             Decision::Pending => {
                 write_pending(p, &candidate.keys, "probe approval required")?;
+                crate::cli::result(
+                    "Pending",
+                    "approval unavailable; run pi-aot rebuild interactively",
+                    None,
+                );
                 return Ok(Decision::Pending);
             }
-            _ => return Ok(Decision::Official),
+            _ => return Ok(official("approval unavailable")),
         };
         let fresh = observe::observe(p, Some(&snapshot), false)?;
         let check = observe::check(p, &snapshot)?;
@@ -568,16 +656,20 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         );
         if check.rediscover || !check.changes.is_empty() || fresh_keys != candidate.keys {
             write_pending(p, &candidate.keys, "inputs changed before probe")?;
-            return Ok(Decision::Official);
+            return Ok(official("inputs changed before validation"));
         }
         let permit = match consent::recheck(p, &fresh_keys, &permit) {
             Ok(permit) => permit,
             Err(_) => {
                 write_pending(p, &fresh_keys, "probe approval became stale")?;
-                return Ok(Decision::Official);
+                return Ok(official("approval expired before validation"));
             }
         };
         candidate.validation.permit = Some(permit.clone());
+        crate::cli::step(
+            "Validate",
+            "Compare extension registration with official Pi",
+        );
         match probe::validate(&candidate, &permit)? {
             Verdict::Verified => candidate.validation.verdict = Some(Verdict::Verified),
             Verdict::Attributed(ids) if ids.len() == 1 && mode != Mode::Daily => {
@@ -592,12 +684,12 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
                     &candidate.keys,
                     "attributed probe failure requires exclusion retry",
                 )?;
-                return Ok(Decision::Official);
+                return Ok(official("validation failed; exclusion retry required"));
             }
-            Verdict::Attributed(_) => return Ok(Decision::Official),
+            Verdict::Attributed(_) => return Ok(official("validation failed")),
             Verdict::Unverified(reason) => {
                 write_pending(p, &candidate.keys, &reason)?;
-                return Ok(Decision::Official);
+                return Ok(official("validation could not verify the build"));
             }
         }
     } else {
@@ -608,7 +700,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     let latest_check = observe::check(p, &snapshot)?;
     if latest_check.rediscover || !latest_check.changes.is_empty() || latest != snapshot {
         write_pending(p, &candidate.keys, "inputs changed before publish")?;
-        return Ok(Decision::Official);
+        return Ok(official("inputs changed before activation"));
     }
     if let Some(permit) = &candidate.validation.permit {
         let current_keys = keys::keys(
@@ -621,23 +713,33 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
                 &current_keys,
                 "probe approval became stale before publish",
             )?;
-            return Ok(Decision::Official);
+            return Ok(official("approval expired before activation"));
         }
     }
     if rollback::held(p, &candidate.keys.native)? && mode != Mode::Rebuild {
-        return Ok(Decision::Official);
+        return Ok(official("build held after rollback"));
     }
     if rollback::held_compiler(p, &candidate.snapshot.compiler)? && mode != Mode::Rebuild {
-        return Ok(Decision::Official);
+        return Ok(official("compiler held after rollback"));
     }
     publish_if_fresh(g, p, mode, &candidate, &snapshot)?;
+    let Some(generation) = store::current(p)? else {
+        return Ok(official("no active build after publication"));
+    };
     if mode == Mode::Rebuild {
         rollback::clear_hold(p)?;
     }
-    clear_pending(p)?;
-    store::current(p)?
-        .map(|generation| Ok(Decision::Active(Box::new(generation))))
-        .unwrap_or(Ok(Decision::Official))
+    // Launch and mutation may publish with the working compiler while an upgrade waits.
+    if !matches!(mode, Mode::Launch | Mode::Mutation)
+        || !p
+            .state_root
+            .join(PENDING_COMPILER)
+            .try_exists()
+            .map_err(|err| Error::new("reconcile", format!("inspect pending compiler: {err}")))?
+    {
+        clear_pending(p)?;
+    }
+    Ok(active(generation, reused))
 }
 
 fn publish_if_fresh(
@@ -668,6 +770,7 @@ fn publish_if_fresh(
             "candidate is held against activation",
         ));
     }
+    crate::cli::step("Activate", "Publish the verified build");
     store::publish(g, candidate, snapshot)?;
     if g.dirty()? {
         g.clear()?;
@@ -677,10 +780,9 @@ fn publish_if_fresh(
 
 pub fn reconcile(g: &Guard, p: &Profile, mode: Mode) -> Result<Decision> {
     if p.upstream.package_root.is_none() {
-        return Ok(Decision::Official);
+        return Ok(official("Pi package unavailable"));
     }
-    let adapter = adapter_path()?;
-    reconcile_with(g, p, mode, &adapter)
+    adapter_path().and_then(|adapter| reconcile_with(g, p, mode, &adapter))
 }
 
 #[cfg(test)]

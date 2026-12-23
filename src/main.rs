@@ -19,10 +19,7 @@ fn main() -> ExitCode {
             pi_aot::model::Route::Manage(_)
         ) || (first == Some("shim") && args.len() == 2));
     if args.is_empty() || matches!(first, Some("-h" | "--help" | "help")) || management_help {
-        println!(
-            "Pi AOT {}\n\nUsage:\n  pi-aot setup [--upstream <path>]\n  pi-aot run -- [Pi arguments]\n  pi-aot status | rebuild | rollback | update-bun | daily\n  pi-aot shim install | uninstall\n  pi-aot uninstall",
-            env!("CARGO_PKG_VERSION")
-        );
+        pi_aot::cli::help::show(&args);
         return ExitCode::SUCCESS;
     }
     if let Some(option) = first.filter(|s| s.starts_with('-')) {
@@ -30,20 +27,35 @@ fn main() -> ExitCode {
             println!("pi-aot {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        eprintln!("pi-aot: unknown option {option:?}. See pi-aot --help or use pi-aot run -- for Pi options.");
+        eprintln!(
+            "pi-aot: unknown option {}. See pi-aot --help or use pi-aot run -- for Pi options.",
+            pi_aot::cli::escape(option)
+        );
         return ExitCode::from(2);
     }
-    let env = match environment(argv0) {
-        Ok(env) => env,
-        Err(cause) => {
-            eprintln!("pi-aot: {cause}");
-            return ExitCode::from(1);
-        }
+    let dispatch = || {
+        let env =
+            environment(argv0).map_err(|cause| pi_aot::model::Error::new("environment", cause))?;
+        pi_aot::app::dispatch(&env, &args)
     };
-    match pi_aot::app::dispatch(&env, &args) {
+    use pi_aot::model::{Command, Route};
+    let route = pi_aot::route::classify(&args);
+    let result = match route {
+        Route::Manage(cmd @ (Command::Setup | Command::Rebuild | Command::UpdateBun)) => {
+            pi_aot::cli::build(cmd, dispatch)
+        }
+        _ => dispatch(),
+    };
+    match result {
         Ok(outcome) => finish(outcome),
         Err(err) => {
-            eprintln!("pi-aot: {err}");
+            if !matches!(
+                route,
+                Route::Manage(Command::Setup | Command::Rebuild | Command::UpdateBun)
+            ) || std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1"))
+            {
+                eprintln!("pi-aot: {}", pi_aot::cli::escape(&err.to_string()));
+            }
             ExitCode::from(1)
         }
     }

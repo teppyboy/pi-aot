@@ -1,4 +1,5 @@
 pub mod app;
+pub mod cli;
 pub mod compile;
 pub mod consent;
 pub mod fetch;

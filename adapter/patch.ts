@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, win32 } from "node:path";
 import type { Entry } from "./model";
 
 const MARKER = "pi-aot patch v1";
@@ -9,12 +9,18 @@ function jsString(value: string): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function dispatchTable(entries: Entry[]): string {
+function pathKey(path: string, windows: boolean): string {
+  return windows && win32.isAbsolute(path) ? win32.toNamespacedPath(path) : path;
+}
+
+function dispatchTable(entries: Entry[], windows: boolean): string {
   const grouped = new Map<string, Entry[]>();
   for (const entry of entries) {
-    const list = grouped.get(entry.source);
+    // Rust canonicalizes Windows paths with a namespace prefix; Pi uses DOS paths.
+    const key = pathKey(entry.source, windows);
+    const list = grouped.get(key);
     if (list) list.push(entry);
-    else grouped.set(entry.source, [entry]);
+    else grouped.set(key, [entry]);
   }
 
   const candidates: { source: string; bundle: string }[] = [];
@@ -22,18 +28,20 @@ function dispatchTable(entries: Entry[]): string {
     if (list.length !== 1) continue;
     const entry = list[0];
     if (!entry.enabled || entry.origin !== "global") continue;
-    if (typeof entry.bundle !== "string" || !isAbsolute(source) || !isAbsolute(entry.bundle)) continue;
-    if (entry.bundle === source) continue;
+    if (typeof entry.bundle !== "string" || !isAbsolute(entry.bundle)) continue;
+    if (!(windows ? win32.isAbsolute(source) : isAbsolute(source))) continue;
+    if (pathKey(entry.bundle, windows) === source) continue;
     candidates.push({ source, bundle: entry.bundle });
   }
 
   const bundles = new Map<string, number>();
   for (const candidate of candidates) {
-    bundles.set(candidate.bundle, (bundles.get(candidate.bundle) ?? 0) + 1);
+    const key = pathKey(candidate.bundle, windows);
+    bundles.set(key, (bundles.get(key) ?? 0) + 1);
   }
 
   const lines = candidates
-    .filter(candidate => bundles.get(candidate.bundle) === 1)
+    .filter(candidate => bundles.get(pathKey(candidate.bundle, windows)) === 1)
     .map(
       candidate =>
         `    [${jsString(candidate.source)}, () => import(${jsString(candidate.bundle)})],\n`,
@@ -41,8 +49,9 @@ function dispatchTable(entries: Entry[]): string {
   return `const __piAotEmbedded = new Map([\n${lines.join("")}]);`;
 }
 
-function replacements(table: string): { anchor: string; replacement: string }[] {
+function replacements(table: string, windows: boolean): { anchor: string; replacement: string }[] {
   const injected = `/* ${MARKER} */
+${windows ? 'import { win32 as __piAotWin32 } from "node:path";' : ""}
 ${table}
 function __piAotOrigin(origins, extensionPath) {
     if (!origins)
@@ -63,7 +72,7 @@ function __piAotOrigin(origins, extensionPath) {
 function __piAotEmbeddedFactory(extensionPath, origin) {
     if (origin !== "global")
         return undefined;
-    const loader = __piAotEmbedded.get(extensionPath);
+    const loader = __piAotEmbedded.get(${windows ? "__piAotWin32.toNamespacedPath(extensionPath)" : "extensionPath"});
     return loader ? loader() : undefined;
 }
 async function loadExtensionModule(extensionPath, cacheToken, origin) {
@@ -137,11 +146,12 @@ function count(haystack: string, needle: string): number {
   return count;
 }
 
-export function patch(loader: string, entries: Entry[]): string {
+export function patch(loader: string, entries: Entry[], platform = process.platform): string {
   if (loader.includes(MARKER)) {
     throw new Error(`pi-aot patch: loader is already patched (${MARKER})`);
   }
-  const edits = replacements(dispatchTable(entries));
+  const windows = platform === "win32";
+  const edits = replacements(dispatchTable(entries, windows), windows);
   for (const edit of edits) {
     const matches = count(loader, edit.anchor);
     if (matches !== 1) {

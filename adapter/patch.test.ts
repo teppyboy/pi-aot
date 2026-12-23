@@ -139,6 +139,30 @@ test("anchors", async () => {
   }
 });
 
+test("Windows extended paths dispatch only for the same global source", async () => {
+  const root = tempRoot();
+  try {
+    const bundle = join(root, "entry.mjs");
+    put(bundle, bundleSource("embedded"));
+    const source = String.raw`D:\agent folder\extensions\entry.ts`;
+    const extended = "\\\\?\\" + source;
+    const entries = [entry({ source: extended, bundle })];
+    const loader = await importSource(root, patch(syntheticLoader(), entries, "win32"));
+    const jiti = function jiti() {};
+    loader.setJitiFactory(jiti);
+    for (const [path, origin, expected] of [
+      [source, "global", "embedded"], [extended, "global", "embedded"],
+      [source, "cli", "jiti"], [source, "project", "jiti"],
+      [source.replace("entry.ts", "other.ts"), "global", "jiti"],
+    ]) {
+      const result = await loader.loadExtensionsCached([path], root, undefined, undefined, new Map([[path, origin]]));
+      expect(result.extensions[0].factory.name).toBe(expected);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("provenance", async () => {
   const root = tempRoot();
   try {

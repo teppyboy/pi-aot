@@ -263,7 +263,8 @@ export async function stage(req: Request): Promise<string> {
     const link = join(stageDir, "node_modules");
     assertNoSymlink(stageDir, link);
     if (safeLstat(link)) throw new Error("staged node_modules already exists");
-    symlinkSync(nodeModules, link, "dir");
+    // Directory symlinks require elevated privileges on many Windows machines.
+    symlinkSync(nodeModules, link, process.platform === "win32" ? "junction" : "dir");
   }
 
   const cli = join(stageDir, "dist", "bun", "cli.js");

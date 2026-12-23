@@ -85,6 +85,16 @@ Use `pi-aot run -- <args>` to try the build without changing what `pi` runs. To 
 
 If you switch agent directories with `--agent-dir` or `PI_CODING_AGENT_DIR`, run setup once per directory. Until then, those profiles use official Pi.
 
+To see the underlying adapter error, run `PI_AOT_DEBUG=1 pi-aot setup`. In Windows Command Prompt, run:
+
+```bat
+set "PI_AOT_DEBUG=1"
+pi-aot setup 2>pi-aot-debug.log
+set "PI_AOT_DEBUG="
+```
+
+Review the log before sharing it. It can include local paths and extension details.
+
 ## Benchmarks
 
 We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.

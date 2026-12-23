@@ -52,6 +52,27 @@ fn ensure_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn stage_path(root: &Path) -> Result<PathBuf> {
+    let stage = root.join(STAGE_DIR);
+    ensure_dir(&stage)?;
+    // An interrupted adapter can leave files before writing its ownership marker.
+    // Never remove or rename an unmarked tree.
+    if !stage
+        .join(".pi-aot-stage")
+        .try_exists()
+        .map_err(|err| Error::new("stage", err.to_string()))?
+        && fs::read_dir(&stage)
+            .map_err(|err| Error::new("stage", err.to_string()))?
+            .next()
+            .is_some()
+    {
+        let retry = root.join("stage-retry");
+        ensure_dir(&retry)?;
+        return Ok(retry);
+    }
+    Ok(stage)
+}
+
 fn adapter_path() -> Result<PathBuf> {
     let executable = std::env::current_exe()
         .map_err(|err| Error::new("reconcile", format!("locate pi-aot executable: {err}")))?;
@@ -346,9 +367,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         ));
     }
     ensure_dir(&p.state_root)?;
-    let stage = p.state_root.join(STAGE_DIR);
     let bundles = p.state_root.join(BUNDLE_DIR);
-    ensure_dir(&stage)?;
     ensure_dir(&bundles)?;
 
     let current = store::current(p)?;
@@ -372,6 +391,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
             return Ok(Decision::Active(Box::new(current.clone())));
         }
     }
+    let stage = stage_path(&p.state_root)?;
     let observed = observe::observe(p, None, mode == Mode::Rebuild)?;
     let req = with_compiler(
         request(
@@ -681,6 +701,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn interrupted_stage_is_preserved() {
+        let tmp = tempdir().unwrap();
+        let stage = tmp.path().join(STAGE_DIR);
+        fs::create_dir(&stage).unwrap();
+        assert_eq!(stage_path(tmp.path()).unwrap(), stage);
+        fs::write(stage.join("partial"), "keep").unwrap();
+        assert_eq!(
+            stage_path(tmp.path()).unwrap(),
+            tmp.path().join("stage-retry")
+        );
+        assert_eq!(fs::read(stage.join("partial")).unwrap(), b"keep");
+        fs::write(stage.join(".pi-aot-stage"), "pi-aot-v1").unwrap();
+        assert_eq!(stage_path(tmp.path()).unwrap(), stage);
+    }
+
     #[test]
     fn counted_transitions() {
         let tmp = tempdir().unwrap();

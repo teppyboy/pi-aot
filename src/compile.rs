@@ -315,10 +315,18 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
             "stage" | "patch" => failure.phase.as_str(),
             _ => "compile",
         };
+        if std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            eprintln!(
+                "pi-aot: debug: {phase} in {stage:?}: {:?}",
+                excerpt(failure.reason.as_bytes())
+            );
+        }
         let reason = failure.reason.replace('\\', "/");
         let safe = match reason.strip_prefix("unsupported Pi layout: missing ") {
             Some(
-                "dist/bun/cli.js"
+                "quickjs.wasm dependency"
+                | "photon_rs_bg.wasm dependency"
+                | "dist/bun/cli.js"
                 | "dist/extensions/codemode/worker.js"
                 | "dist/utils/image-resize-worker.js"
                 | "dist/utils/image-resize-core.js"
@@ -332,9 +340,19 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
                 | "dist/core/export-html/vendor/marked-cjk-friendly.min.js"
                 | "dist/core/export-html/vendor/highlight.min.js",
             ) => reason.as_str(),
+            _ if reason == "stageDir must be empty" => {
+                "unrecognized files in the staging directory; set PI_AOT_DEBUG=1 to locate it"
+            }
             _ if reason.starts_with("pi-aot patch:") => "incompatible Pi extension loader",
             _ if reason.starts_with("pi-aot resource loader:") => "incompatible Pi resource loader",
-            _ => "adapter failure (details withheld)",
+            _ if reason.starts_with("EPERM:") || reason.starts_with("EACCES:") => {
+                "permission denied while staging Pi"
+            }
+            _ if reason.starts_with("ENAMETOOLONG:") => {
+                "staging path too long; try a shorter PI_AOT_HOME"
+            }
+            _ if reason.starts_with("ENOSPC:") => "not enough disk space to stage Pi",
+            _ => "adapter failure; set PI_AOT_DEBUG=1 for details",
         };
         return Err(Error::new(phase, safe));
     }
@@ -564,6 +582,18 @@ exit 0
             ("stage", missing, "stage", missing),
             (
                 "stage",
+                "unsupported Pi layout: missing quickjs.wasm dependency",
+                "stage",
+                "unsupported Pi layout: missing quickjs.wasm dependency",
+            ),
+            (
+                "stage",
+                "EPERM: operation not permitted, symlink '/private/path'",
+                "stage",
+                "permission denied while staging Pi",
+            ),
+            (
+                "stage",
                 "unsupported Pi layout: missing dist/core/export-html/vendor/marked.min.js",
                 "stage",
                 "unsupported Pi layout: missing dist/core/export-html/vendor/marked.min.js",
@@ -572,13 +602,13 @@ exit 0
                 "patch",
                 "/private/token\nsecret",
                 "patch",
-                "adapter failure (details withheld)",
+                "adapter failure; set PI_AOT_DEBUG=1 for details",
             ),
             (
                 "secret",
                 "secret",
                 "compile",
-                "adapter failure (details withheld)",
+                "adapter failure; set PI_AOT_DEBUG=1 for details",
             ),
         ] {
             let mut value: serde_json::Value =

@@ -4,6 +4,8 @@
 .github/workflows/*.yml
 AGENTS.md
 CONTRIBUTING.md
+DESIGN.md
+PRODUCT.md
 README.md
 SECURITY.md
 Cargo.toml

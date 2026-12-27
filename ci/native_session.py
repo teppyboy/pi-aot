@@ -29,6 +29,8 @@ def _asked(text, line):
 
 
 def _unix(command, root, env, *, line=False):
+    if sys.platform == 'win32':
+        raise RuntimeError('Unix terminal required')
     import pty
     import select
     import termios

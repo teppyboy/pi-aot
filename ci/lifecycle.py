@@ -113,7 +113,7 @@ def verify_shim_path(manager, official, env, run, uninstall=None):
                 if not finds_shim() or new_terminal('pi --version')[-1:] != [version]:
                     raise RuntimeError('a new terminal does not run the shim')
 
-            def restored():
+            def restored(original):
                 if read() != original or record.exists() or shim.exists() or shim.is_symlink():
                     raise RuntimeError('shim removal did not restore PATH')
                 if finds_shim():
@@ -134,11 +134,11 @@ def verify_shim_path(manager, official, env, run, uninstall=None):
             output = run(manager, 'shim', 'uninstall', env=child)
             if not {'Shim removed', 'PATH entry removed'} <= set(output.splitlines()):
                 raise RuntimeError(f'shim uninstall did not report the removal: {output}')
-            restored()
+            restored(original)
             if uninstall and index == len(settings) - 1:
                 install()
                 uninstall(child)
-                restored()
+                restored(original)
 
 
 def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root: Path):

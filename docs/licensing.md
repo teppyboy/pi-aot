@@ -106,6 +106,10 @@ the Pi AOT MIT notice.
 
 | Crate | Version | Declared license |
 | --- | --- | --- |
+| clap | 4.6.10 | MIT OR Apache-2.0 |
+| cliclack | 0.5.8 | MIT |
+| console | 0.16.8 | MIT |
+| textwrap | 0.16.4 | MIT |
 | fs2 | 0.4.3 | MIT OR Apache-2.0 |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |

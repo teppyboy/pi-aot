@@ -85,6 +85,27 @@ fn is_cache_id(id: &str) -> bool {
 
 type Manifests = std::collections::BTreeMap<PathBuf, crate::model::Generation>;
 
+/// Files a bundle manifest claims. Schema 1 (up to 0.1.5) described one extension per cache.
+fn bundle_outputs(data: &serde_json::Value) -> Option<Vec<&Path>> {
+    let mut outputs = Vec::new();
+    match data["schema"].as_u64()? {
+        1 => {
+            for item in std::iter::once(&data["bundle"]).chain(data["chunks"].as_array()?) {
+                outputs.push(Path::new(item["path"].as_str()?));
+            }
+        }
+        2 => {
+            for entry in data["entries"].as_array()? {
+                for item in std::iter::once(&entry["bundle"]).chain(entry["chunks"].as_array()?) {
+                    outputs.push(Path::new(item.as_str()?));
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(outputs)
+}
+
 fn remove_cache(dir: &Path, manifests: &Manifests) -> Result<()> {
     let generations = dir.ends_with("generations");
     for entry in entries(dir)? {
@@ -118,16 +139,9 @@ fn remove_cache(dir: &Path, manifests: &Manifests) -> Result<()> {
             let data: serde_json::Value =
                 serde_json::from_slice(&fs::read(&marker).map_err(|e| io_err(&marker, e))?)
                     .map_err(|_| invalid())?;
-            if data["schema"] != 1 {
-                return Err(invalid());
-            }
-            let chunks = data["chunks"].as_array().ok_or_else(invalid)?;
+            let outputs = bundle_outputs(&data).ok_or_else(invalid)?;
             remove_outputs(&path, &path, &marker, &|rel| {
-                std::iter::once(&data["bundle"]).chain(chunks).any(|item| {
-                    item["path"]
-                        .as_str()
-                        .is_some_and(|s| Path::new(s) == path.join(rel))
-                })
+                outputs.contains(&path.join(rel).as_path())
             })?;
         }
         // Keep the lease/ownership file until all payload files are gone.
@@ -315,4 +329,43 @@ pub(super) fn remove(p: &Profile) -> Result<Outcome> {
         .extend(shim_done.iter().flat_map(crate::cli::shim::removed));
     report.print();
     Ok(Outcome::Exit(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bundle_caches_of_both_schemas() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("bundles");
+        let cache = |digit: &str, schema: u32| {
+            let cache = dir.join(digit.repeat(64));
+            fs::create_dir_all(&cache).unwrap();
+            let (bundle, chunk) = (cache.join("one.js"), cache.join("chunk.js"));
+            fs::write(&bundle, "").unwrap();
+            fs::write(&chunk, "").unwrap();
+            let manifest = if schema == 1 {
+                json!({"schema": 1, "bundle": {"path": bundle}, "chunks": [{"path": chunk}]})
+            } else {
+                json!({"schema": schema, "entries": [{"bundle": bundle, "chunks": [chunk]}]})
+            };
+            fs::write(cache.join(".manifest.json"), manifest.to_string()).unwrap();
+            cache
+        };
+        cache("1", 1);
+        let foreign = cache("2", 2).join("notes.txt");
+        fs::write(&foreign, "mine").unwrap();
+        assert!(remove_cache(&dir, &Manifests::new()).is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"mine");
+
+        fs::remove_file(&foreign).unwrap();
+        remove_cache(&dir, &Manifests::new()).unwrap();
+        assert!(!dir.exists());
+
+        cache("3", 3);
+        assert!(remove_cache(&dir, &Manifests::new()).is_err());
+        assert!(dir.join("3".repeat(64)).join("one.js").exists());
+    }
 }

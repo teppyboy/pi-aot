@@ -81,8 +81,10 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(lifecycle.sys, 'platform', 'linux'), patch.object(
             subprocess, 'run', side_effect=self.run_fixture
         ), patch.object(lifecycle, 'verify_shim_path', side_effect=lambda *args: args[-1](self.env)), \
+                patch.object(lifecycle, 'verify_damage') as damage, \
                 patch.object(lifecycle, 'rebuild', side_effect=rebuild) as interactive:
             lifecycle.verify_lifecycle(*self.args)
+            damage.assert_called_once()
             interactive.assert_called_once()
 
     def test_hosted_only(self):

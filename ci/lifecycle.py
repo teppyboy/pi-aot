@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -141,6 +142,36 @@ def verify_shim_path(manager, official, env, run, uninstall=None):
                 restored(original)
 
 
+def verify_damage(manager, part, env, root):
+    """A launch must notice a changed build even when its size and write time look untouched."""
+    def launch():
+        return subprocess.run([manager, 'run', '--', '--version'], cwd=root, env=env, check=True, timeout=300,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8',
+                              errors='replace').stderr
+
+    time.sleep(2.5)  # Fresh files are not remembered yet.
+    launch()
+    before = part.stat()
+    if 'pi-aot:' in launch():
+        raise RuntimeError('unchanged build was not launched')
+    with part.open('r+b') as file:
+        file.seek(before.st_size // 2)
+        byte = file.read(1)
+        file.seek(before.st_size // 2)
+        file.write(bytes([byte[0] ^ 1]))
+    os.utime(part, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = part.stat()
+    if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        raise RuntimeError('cannot hide the change from size and write time')
+    if 'digest mismatch' not in launch():
+        raise RuntimeError('a damaged build was launched')
+    with part.open('r+b') as file:
+        file.seek(before.st_size // 2)
+        file.write(byte)
+    if 'pi-aot:' in launch():
+        raise RuntimeError('repaired build was not launched')
+
+
 def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root: Path):
     require_disposable(env)
     if agent != Path(env['PI_CODING_AGENT_DIR']) or not agent.is_absolute():
@@ -222,7 +253,8 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
     # Withdraw the stored approval, so this rebuild has to ask again.
     (active.parent / 'consent.json').unlink(missing_ok=True)
     rebuild(manager, root, git_env, line=True)
-    ready('rebuild')
+    current = ready('rebuild')
+    verify_damage(manager, active.parent / 'generations' / current / 'photon_rs_bg.wasm', git_env, root)
 
     saved = settings.read_bytes()
     verify_shim_path(manager, official, git_env, run, lambda child: run(manager, 'uninstall', env=child))

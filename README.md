@@ -124,7 +124,7 @@ Run `pi-aot help <command>` for options and an example.
 
 `status` lists the extensions Pi loads at runtime and says why each one isn't compiled in. They still work. The last line says `Nothing to do.` or names the command to run. Add `--verbose` for IDs, digests, full paths and the original reasons.
 
-Install packages and update Pi as usual. Pi AOT checks what changed and rebuilds as needed. Even a small edit to an embedded extension requires recompiling the whole executable.
+Install packages and update Pi as usual. Pi AOT checks what changed and rebuilds as needed. Even a small edit to an embedded extension requires recompiling the whole executable. To start quickly, a launch rereads only files whose ID, size, write time or change time differ since they were last checked. Other commands reread every file.
 
 The scheduled task, `pi-aot daily`, checks Bun without running your extensions.
 

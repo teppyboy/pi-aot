@@ -4,6 +4,7 @@ pub mod compile;
 pub mod consent;
 pub mod fetch;
 pub mod forward;
+mod hashes;
 pub mod keys;
 pub mod lock;
 pub mod manage;

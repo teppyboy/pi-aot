@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -8,21 +8,22 @@ use crate::model::{Entry, Keys, Snapshot, WatchedPath};
 const NATIVE_COMPILE_OPTIONS: &str = "bun build --compile --aot --no-compile-function-source --aot-allow-code-from-disk --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json";
 
 pub fn keys(s: &Snapshot, embedded: &[Entry]) -> Keys {
+    let w = Watched::new(s);
     let bundle_keys = s
         .entries
         .iter()
-        .map(|entry| (entry.id.clone(), bundle_key(s, entry)))
+        .map(|entry| (entry.id.clone(), bundle_key(s, &w, entry)))
         .collect();
     let exclusions = s
         .entries
         .iter()
-        .map(|entry| (entry.id.clone(), exclusion_key(s, entry)))
+        .map(|entry| (entry.id.clone(), exclusion_key(s, &w, entry)))
         .collect();
     Keys {
         bundle_keys,
         exclusions,
-        native: native_key(s, embedded),
-        probe: probe_key(s, embedded),
+        native: native_key(s, &w, embedded),
+        probe: probe_key(s, &w, embedded),
     }
 }
 
@@ -144,20 +145,6 @@ fn push_entry(fields: &mut Vec<Vec<u8>>, entry: &Entry, include_outputs: bool) {
     }
 }
 
-fn entry_paths(entry: &Entry, include_outputs: bool) -> BTreeSet<PathBuf> {
-    let mut paths = BTreeSet::new();
-    paths.insert(entry.source.clone());
-    paths.extend(entry.dependencies.iter().cloned());
-    paths.extend(entry.assets.iter().cloned());
-    if include_outputs {
-        if let Some(bundle) = &entry.bundle {
-            paths.insert(bundle.clone());
-        }
-        paths.extend(entry.chunks.iter().cloned());
-    }
-    paths
-}
-
 fn watch_record(watch: &WatchedPath) -> Vec<u8> {
     let mut fields = Vec::new();
     fields.push(path_bytes(&watch.path));
@@ -174,25 +161,47 @@ fn watch_record(watch: &WatchedPath) -> Vec<u8> {
     encode_fields(&fields)
 }
 
-fn push_watch_records<'a>(
-    fields: &mut Vec<Vec<u8>>,
-    watches: impl Iterator<Item = &'a WatchedPath>,
-) {
-    let mut records: Vec<Vec<u8>> = watches.map(watch_record).collect();
-    records.sort();
-    records.dedup();
-    fields.push(number(records.len() as u64));
-    fields.extend(records);
+/// The watched records, encoded once. A profile has thousands, and every key needs some of them.
+struct Watched<'a> {
+    by_path: HashMap<&'a Path, Vec<Vec<u8>>>,
+    upstream: Vec<Vec<u8>>,
 }
 
-fn push_closure(fields: &mut Vec<Vec<u8>>, s: &Snapshot, entry: &Entry, include_outputs: bool) {
-    let paths = entry_paths(entry, include_outputs);
-    push_watch_records(
-        fields,
-        s.watched_paths
-            .iter()
-            .filter(|watch| paths.contains(&watch.path)),
-    );
+impl<'a> Watched<'a> {
+    fn new(s: &'a Snapshot) -> Self {
+        let mut by_path: HashMap<&Path, Vec<Vec<u8>>> = HashMap::new();
+        let mut upstream = Vec::new();
+        for watch in &s.watched_paths {
+            let record = watch_record(watch);
+            if under_upstream(watch, s) {
+                upstream.push(record.clone());
+            }
+            by_path.entry(&watch.path).or_default().push(record);
+        }
+        upstream.sort();
+        upstream.dedup();
+        Watched { by_path, upstream }
+    }
+
+    fn push_upstream(&self, fields: &mut Vec<Vec<u8>>) {
+        fields.push(number(self.upstream.len() as u64));
+        fields.extend_from_slice(&self.upstream);
+    }
+
+    fn push_closure(&self, fields: &mut Vec<Vec<u8>>, entry: &Entry, include_outputs: bool) {
+        let outputs = entry.bundle.iter().chain(&entry.chunks);
+        let mut records: Vec<_> = std::iter::once(&entry.source)
+            .chain(&entry.dependencies)
+            .chain(&entry.assets)
+            .chain(outputs.filter(|_| include_outputs))
+            .filter_map(|path| self.by_path.get(path.as_path()))
+            .flatten()
+            .collect();
+        records.sort();
+        records.dedup();
+        fields.push(number(records.len() as u64));
+        fields.extend(records.into_iter().cloned());
+    }
 }
 
 fn under_upstream(watch: &WatchedPath, s: &Snapshot) -> bool {
@@ -206,60 +215,51 @@ fn under_upstream(watch: &WatchedPath, s: &Snapshot) -> bool {
             .is_some_and(|root| path.starts_with(root))
 }
 
-fn push_upstream_watched(fields: &mut Vec<Vec<u8>>, s: &Snapshot) {
-    push_watch_records(
-        fields,
-        s.watched_paths
-            .iter()
-            .filter(|watch| under_upstream(watch, s)),
-    );
-}
-
-fn bundle_key(s: &Snapshot, entry: &Entry) -> String {
+fn bundle_key(s: &Snapshot, w: &Watched, entry: &Entry) -> String {
     let mut fields = Vec::new();
     push_tool_env(&mut fields, s);
     push_entry(&mut fields, entry, true);
-    push_closure(&mut fields, s, entry, true);
-    push_upstream_watched(&mut fields, s);
+    w.push_closure(&mut fields, entry, true);
+    w.push_upstream(&mut fields);
     digest("pi-aot/bundle/v1", &fields)
 }
 
-fn exclusion_key(s: &Snapshot, entry: &Entry) -> String {
+fn exclusion_key(s: &Snapshot, w: &Watched, entry: &Entry) -> String {
     let mut fields = Vec::new();
     push_tool_env(&mut fields, s);
     push_entry(&mut fields, entry, false);
-    push_closure(&mut fields, s, entry, false);
-    push_upstream_watched(&mut fields, s);
+    w.push_closure(&mut fields, entry, false);
+    w.push_upstream(&mut fields);
     digest("pi-aot/exclusion/v1", &fields)
 }
 
-fn native_key(s: &Snapshot, embedded: &[Entry]) -> String {
+fn native_key(s: &Snapshot, w: &Watched, embedded: &[Entry]) -> String {
     let mut fields = Vec::new();
     push_profile(&mut fields, s);
     push_tool_env(&mut fields, s);
     fields.push(text(NATIVE_COMPILE_OPTIONS));
-    push_upstream_watched(&mut fields, s);
+    w.push_upstream(&mut fields);
     fields.push(number(embedded.len() as u64));
     for (index, entry) in embedded.iter().enumerate() {
         fields.push(number(index as u64));
         push_entry(&mut fields, entry, true);
-        fields.push(text(&bundle_key(s, entry)));
-        push_closure(&mut fields, s, entry, true);
+        fields.push(text(&bundle_key(s, w, entry)));
+        w.push_closure(&mut fields, entry, true);
     }
     digest("pi-aot/native/v1", &fields)
 }
 
-fn probe_key(s: &Snapshot, embedded: &[Entry]) -> String {
+fn probe_key(s: &Snapshot, w: &Watched, embedded: &[Entry]) -> String {
     let mut fields = Vec::new();
     push_profile(&mut fields, s);
     push_tool_env(&mut fields, s);
     fields.push(text(&s.config_digest));
     fields.push(text(NATIVE_COMPILE_OPTIONS));
-    push_upstream_watched(&mut fields, s);
+    w.push_upstream(&mut fields);
     fields.push(number(s.entries.len() as u64));
     for entry in &s.entries {
         push_entry(&mut fields, entry, true);
-        push_closure(&mut fields, s, entry, true);
+        w.push_closure(&mut fields, entry, true);
     }
     fields.push(number(embedded.len() as u64));
     for entry in embedded {
@@ -504,5 +504,25 @@ mod tests {
         );
         assert_ne!(left_keys.native, right_keys.native);
         assert_ne!(left_keys.probe, right_keys.probe);
+    }
+
+    /// Stored builds are found by these keys, so computing them differently would discard every build.
+    #[test]
+    fn keys_are_stable() {
+        let mut s = sample();
+        // Listed twice, as a file of both Pi and an extension is.
+        s.watched_paths.push(s.watched_paths[0].clone());
+        let k = keys(&s, &[entry_a()]);
+        let all = format!(
+            "{:?}{:?}{}{}",
+            k.bundle_keys, k.exclusions, k.native, k.probe
+        );
+        // Paths are UTF-16 on Windows.
+        let expected = if cfg!(windows) {
+            "358a3b8aca26329e0582382586a69ec70b5072fa191fdce2193c8d96485e418a"
+        } else {
+            "82bddd2a409b7d1545c2037645f07953e4952550d5226da774233640e755be39"
+        };
+        assert_eq!(digest("test", &[text(&all)]), expected);
     }
 }

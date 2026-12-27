@@ -275,6 +275,10 @@ fn hash_parts(parts: impl IntoIterator<Item = String>) -> String {
 }
 
 fn hash_file(path: &Path) -> Result<String> {
+    crate::hashes::digest("observe", path, || read_hash(path))
+}
+
+fn read_hash(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).map_err(|err| io_error(path, err))?;
     let mut hasher = Sha256::new();
     hasher.update(HASH_DOMAIN);
@@ -343,8 +347,11 @@ fn config_digest(agent_dir: &Path) -> Result<String> {
 /// Hash the probes that changed, keeping recorded hashes for the rest.
 fn finish(probes: Vec<Probe>, old: Option<&Snapshot>) -> Result<Vec<WatchedPath>> {
     let mut watched = Vec::with_capacity(probes.len());
-    for p in probes {
-        let previous = old.and_then(|s| s.watched_paths.iter().find(|w| w.path == p.path));
+    for (i, p) in probes.into_iter().enumerate() {
+        // `refresh` keeps the recorded order.
+        let previous = old
+            .and_then(|s| s.watched_paths.get(i))
+            .filter(|w| w.path == p.path);
         let content_hash = match previous {
             Some(w) if !p.changed => w.content_hash.clone(),
             _ => content_hash(&p)?,
@@ -503,30 +510,28 @@ pub fn check(p: &Profile, s: &Snapshot) -> Result<Check> {
     {
         changes.push(Change::Settings);
     }
-    for (probe, old) in probes.iter().zip(&s.watched_paths) {
-        if probe.path == settings {
+    let kinds: Vec<Kind> = probes.iter().map(|probe| probe.kind).collect();
+    let watched = finish(probes, Some(s))?;
+    for ((fresh, old), kind) in watched.iter().zip(&s.watched_paths).zip(kinds) {
+        let path = &fresh.path;
+        if *path == settings {
             continue;
         }
-        if probe.kind == Kind::Missing {
+        if kind == Kind::Missing {
             if old.metadata.is_some() {
-                changes.push(Change::Removed(probe.path.clone()));
+                changes.push(Change::Removed(path.clone()));
             }
             continue;
         }
-        if !probe.changed {
+        if fresh.content_hash == old.content_hash {
             continue;
         }
-        let fresh = content_hash(probe)?;
-        if fresh == old.content_hash {
-            continue;
-        }
-        changes.push(match probe.kind {
-            Kind::Dir => Change::Membership(probe.path.clone()),
-            Kind::Link => Change::Resolution(probe.path.clone()),
-            _ => Change::Metadata(probe.path.clone()),
+        changes.push(match kind {
+            Kind::Dir => Change::Membership(path.clone()),
+            Kind::Link => Change::Resolution(path.clone()),
+            _ => Change::Metadata(path.clone()),
         });
     }
-    let watched = finish(probes, Some(s))?;
     if pi_digest(&watched, p) != s.pi_digest {
         changes.push(Change::Pi);
     }

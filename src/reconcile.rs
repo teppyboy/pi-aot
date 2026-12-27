@@ -841,6 +841,8 @@ pub fn reconcile(g: &Guard, p: &Profile, mode: Mode) -> Result<Decision> {
     if p.upstream.package_root.is_none() {
         return Ok(official("Pi package unavailable"));
     }
+    let launch = matches!(mode, Mode::Launch | Mode::Mutation);
+    let _hashes = crate::hashes::Scope::open(&p.state_root, launch);
     adapter_path().and_then(|adapter| reconcile_with(g, p, mode, &adapter))
 }
 

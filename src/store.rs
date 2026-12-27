@@ -303,6 +303,10 @@ fn profile_matches_file(profile: &Profile, expected: &Profile, root: &Path) -> R
 }
 
 fn hash_file(path: &Path) -> Result<String> {
+    crate::hashes::digest("store", path, || read_hash(path))
+}
+
+fn read_hash(path: &Path) -> Result<String> {
     let mut file = File::open(path).map_err(|err| store_err("open generation file", err))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];

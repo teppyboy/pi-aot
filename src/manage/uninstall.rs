@@ -203,6 +203,7 @@ fn remove_state(state: &Path, p: &Profile, manifests: &Manifests) -> Result<()> 
                 | "consent.json"
                 | "direct.json"
                 | "exclusions.json"
+                | crate::hashes::FILE
                 | "pending.json"
                 | "pending-compiler.json"
                 | "rollback-hold.json",

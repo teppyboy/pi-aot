@@ -302,17 +302,14 @@ fn dispatch_aliases() {
     }
 }
 
-fn active(generation: crate::model::Generation, reused: bool) -> Decision {
-    if !crate::cli::reporting() {
-        return Decision::Active(Box::new(generation));
-    }
-    // Match adapter/patch.ts: ambiguous sources and shared bundles stay runtime-only.
-    let entries = &generation.candidate.snapshot.entries;
+/// Entries the build serves from its own bundles.
+/// Match adapter/patch.ts: ambiguous sources and shared bundles stay runtime-only.
+pub(crate) fn compiled(entries: &[Entry]) -> Vec<&Entry> {
     let mut sources = std::collections::BTreeMap::new();
     for entry in entries {
         *sources.entry(dispatch_path(&entry.source)).or_insert(0) += 1;
     }
-    let mut bundles = std::collections::BTreeMap::new();
+    let mut bundles = std::collections::BTreeMap::<_, Vec<_>>::new();
     for entry in entries {
         if entry.enabled
             && entry.origin == "global"
@@ -321,16 +318,29 @@ fn active(generation: crate::model::Generation, reused: bool) -> Decision {
         {
             if let Some(bundle) = &entry.bundle {
                 if bundle.is_absolute() && dispatch_path(bundle) != dispatch_path(&entry.source) {
-                    *bundles.entry(dispatch_path(bundle)).or_insert(0) += 1;
+                    bundles
+                        .entry(dispatch_path(bundle))
+                        .or_default()
+                        .push(entry);
                 }
             }
         }
     }
-    let count = bundles.values().filter(|&&n| n == 1).count();
-    if reused {
-        crate::cli::result("Reused", "existing build active", Some(count));
-    } else {
-        crate::cli::result("Ready", "build active", Some(count));
+    bundles
+        .into_values()
+        .filter(|same| same.len() == 1)
+        .flatten()
+        .collect()
+}
+
+fn active(generation: crate::model::Generation, reused: bool) -> Decision {
+    if crate::cli::reporting() {
+        let count = compiled(&generation.candidate.snapshot.entries).len();
+        if reused {
+            crate::cli::result("Reused", "existing build active", Some(count));
+        } else {
+            crate::cli::result("Ready", "build active", Some(count));
+        }
     }
     Decision::Active(Box::new(generation))
 }
@@ -340,7 +350,7 @@ fn official(reason: &'static str) -> Decision {
     Decision::Official
 }
 
-fn current_fresh(p: &Profile, snapshot: &Snapshot) -> Result<bool> {
+pub(crate) fn current_fresh(p: &Profile, snapshot: &Snapshot) -> Result<bool> {
     let check = observe::check(p, snapshot)?;
     Ok(!check.rediscover && check.changes.is_empty())
 }
@@ -423,9 +433,13 @@ fn candidate_for(
 
     for attempt in 0..=1 {
         if attempt == 0 {
-            crate::cli::step("Prepare", "Bundle eligible extensions");
+            crate::cli::step("Prepare", "Bundling extensions", "Bundled extensions");
         } else {
-            crate::cli::step("Retry", "Prepare with one extension left on disk");
+            crate::cli::step(
+                "Retry",
+                "Bundling again without the failed extensions",
+                "Bundled extensions without them",
+            );
         }
         let reply = inputs.prepare(&prepare)?;
         let failures: Vec<_> = reply
@@ -434,19 +448,38 @@ fn candidate_for(
             .filter(|f| f.phase != "exclude")
             .collect();
         if !failures.is_empty() {
-            if attempt == 0 && failures.len() == 1 {
-                if let Some(id) = failures[0].entry_id.as_deref() {
-                    policy::record_failure(p, &selected_keys, id, &failures[0].reason)?;
-                    excluded = exclusions(p, snapshot, &selected_keys)?;
-                    prepare.excluded = excluded.clone();
-                    continue;
+            let attributed: Option<Vec<_>> = failures
+                .iter()
+                .map(|f| {
+                    let id = f.entry_id.as_deref()?;
+                    // An unknown id blames nothing we can exclude.
+                    selected_keys.exclusions.get(id)?;
+                    Some((id, &f.reason))
+                })
+                .collect();
+            if let Some(attributed) = attributed.filter(|_| attempt == 0) {
+                crate::cli::build::done(match attributed.len() {
+                    1 => "One extension could not be bundled".into(),
+                    n => format!("{n} extensions could not be bundled"),
+                });
+                for (id, reason) in attributed {
+                    policy::record_failure(p, &selected_keys, id, reason)?;
                 }
+                excluded = exclusions(p, snapshot, &selected_keys)?;
+                prepare.excluded = excluded.clone();
+                continue;
             }
             return Err(Error::new("reconcile", "adapter prepare reported failures"));
         }
         if !current_fresh(p, snapshot)? {
             return Err(Error::new("reconcile", "inputs changed during preparation"));
         }
+        let bundled = crate::cli::build::extensions(compiled(&reply.entries).len());
+        crate::cli::build::done(if attempt == 0 {
+            format!("Bundled {bundled}")
+        } else {
+            format!("Bundled {bundled} without the rest")
+        });
         let all_embedded = embedded(
             &Snapshot {
                 entries: reply.entries.clone(),
@@ -472,17 +505,36 @@ fn candidate_for(
             snapshot.install_epoch,
         )?;
         let final_keys = keys::keys(&prepared_snapshot, &all_embedded);
-        crate::cli::step("Compile", "Build the Pi executable");
+        crate::cli::step("Compile", "Compiling Pi", "Compiled Pi");
         let candidate = inputs.compile(&prepare, &reply)?;
         let mut candidate = candidate;
         candidate.snapshot = prepared_snapshot;
         candidate.keys = final_keys;
-        crate::cli::step("Smoke", "Check startup without user extensions");
+        crate::cli::step("Smoke", "Starting the compiled Pi", "Compiled Pi starts");
         probe::trusted_smoke(&candidate)?;
         candidate.validation.trusted_smoke = true;
         return Ok(Some(candidate));
     }
     Ok(None)
+}
+
+fn reusable(g: &Guard, p: &Profile, c: &Candidate) -> Result<bool> {
+    Ok(!g.dirty()?
+        && current_fresh(p, &c.snapshot)?
+        && keys::keys(
+            &c.snapshot,
+            &embedded(&c.snapshot, &exclusions(p, &c.snapshot, &c.keys)?),
+        ) == c.keys)
+}
+
+/// Whether the next launch starts the active build as it is.
+pub(crate) fn launches_current(g: &Guard, p: &Profile) -> Result<bool> {
+    let Some(current) = store::current(p)? else {
+        return Ok(false);
+    };
+    let compiler = observe::read_compiler(p)?;
+    Ok(hold_allows(p, Some(&current), &compiler, Mode::Launch)?
+        && reusable(g, p, &current.candidate)?)
 }
 
 fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<Decision> {
@@ -505,13 +557,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         policy::clear_automatic(p)?;
     } else if let Some(current) = &current {
         let c = &current.candidate;
-        if !g.dirty()?
-            && current_fresh(p, &c.snapshot)?
-            && keys::keys(
-                &c.snapshot,
-                &embedded(&c.snapshot, &exclusions(p, &c.snapshot, &c.keys)?),
-            ) == c.keys
-        {
+        if reusable(g, p, c)? {
             // Repair an interrupted activation or a relocated manager before handing off.
             crate::shim::refresh_direct(p, current)?;
             if matches!(mode, Mode::Setup | Mode::UpdateBun | Mode::Daily) {
@@ -520,7 +566,11 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
             return Ok(active(current.clone(), true));
         }
     }
-    crate::cli::step("Inspect", "Check Pi and extension inputs");
+    crate::cli::step(
+        "Inspect",
+        "Checking Pi and extensions",
+        "Checked Pi and extensions",
+    );
     let stage = stage_path(&p.state_root)?;
     let observed = observe::observe(p, None, mode == Mode::Rebuild)?;
     let req = with_compiler(
@@ -541,6 +591,14 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         keys: &keys::keys(&observed, &[]),
     };
     let (mut snapshot, inspected) = fresh_graph(p, &inspect_inputs, &req)?;
+    let found = snapshot.entries.iter().filter(|e| e.enabled).count();
+    crate::cli::build::done(format!(
+        "Pi {}, {}",
+        p.upstream.version,
+        crate::cli::build::extensions(found)
+    ));
+    // Inspection succeeded even if a rollback hold ends the build next.
+    crate::cli::build::pause();
     let source_snapshot = snapshot.clone();
     let discovered = keys::keys(&snapshot, &[]);
     let excluded = exclusions(p, &snapshot, &discovered)?;
@@ -594,7 +652,7 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
     };
     let reused = cached.is_some();
     let mut candidate = if let Some(cached) = cached {
-        crate::cli::step("Load", "Check the cached build");
+        crate::cli::step("Load", "Checking the cached build", "Cached build ready");
         let mut candidate = cached.candidate;
         candidate.snapshot = snapshot.clone();
         candidate.keys = k.clone();
@@ -633,17 +691,14 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
             crate::cli::result("Pending", "interactive validation required", None);
             return Ok(Decision::Pending);
         }
-        crate::cli::step("Consent", "Check permission for the probe");
+        crate::cli::build::pause();
+        crate::cli::step("Consent", "", "");
         let decision = consent::authorize(p, &candidate.keys, mode)?;
         let permit = match decision {
             Decision::Approved(permit) => permit,
             Decision::Pending => {
                 write_pending(p, &candidate.keys, "probe approval required")?;
-                crate::cli::result(
-                    "Pending",
-                    "approval unavailable; run pi-aot rebuild interactively",
-                    None,
-                );
+                crate::cli::result("Pending", "approval required", None);
                 return Ok(Decision::Pending);
             }
             _ => return Ok(official("approval unavailable")),
@@ -668,10 +723,14 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
         candidate.validation.permit = Some(permit.clone());
         crate::cli::step(
             "Validate",
-            "Compare extension registration with official Pi",
+            "Testing extensions",
+            "Extensions match official Pi",
         );
         match probe::validate(&candidate, &permit)? {
-            Verdict::Verified => candidate.validation.verdict = Some(Verdict::Verified),
+            Verdict::Verified => {
+                candidate.validation.verdict = Some(Verdict::Verified);
+                crate::cli::build::pause();
+            }
             Verdict::Attributed(ids) if ids.len() == 1 && mode != Mode::Daily => {
                 policy::record_failure(
                     p,
@@ -770,7 +829,7 @@ fn publish_if_fresh(
             "candidate is held against activation",
         ));
     }
-    crate::cli::step("Activate", "Publish the verified build");
+    crate::cli::step("Activate", "Activating the build", "Activated the build");
     store::publish(g, candidate, snapshot)?;
     if g.dirty()? {
         g.clear()?;
@@ -870,15 +929,7 @@ mod tests {
         assert_eq!(stage_path(tmp.path()).unwrap(), stage);
     }
 
-    #[test]
-    fn counted_transitions() {
-        let tmp = tempdir().unwrap();
-        let root = tmp.path();
-        let p = profile(root);
-        fs::create_dir_all(&p.agent_dir).unwrap();
-        fs::create_dir_all(p.upstream.package_root.as_ref().unwrap()).unwrap();
-        let mut bun = compiler(root);
-        let script = r#"#!/usr/bin/python3
+    const SCRIPT: &str = r#"#!/usr/bin/python3
 import json,sys,pathlib
 P=pathlib.Path
 root=P(__file__).parent
@@ -891,20 +942,32 @@ if sys.argv[1]=='build':
     out.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo 1.10.0; else echo --aot-smoke; fi\n')
     out.chmod(0o700); sys.exit()
 r=json.load(sys.stdin); log(r['op']); stage=P(r['stageDir'])
-entries=[]
 source=P(r['agentDir'])/'runtime.ts'
-if source.exists(): entries.append(dict(id='runtime',origin='global',source=str(source),enabled=True,dependencies=[],assets=[],bundle=None,chunks=[]))
+entries=[dict(id=x.stem,origin='global',source=str(x),enabled=True,dependencies=[],assets=[],bundle=None,chunks=[]) for x in sorted(source.parent.glob('*.ts'))]
 reply=dict(schema=1,entries=entries,watchPaths=[str(source)],cli=None,workers=[],assets=[],failures=[])
 if r['op']=='prepare':
     log('force' if r['force'] else 'reuse')
+    log('excluded='+','.join(r['excluded']))
+    # One failure list for the first prepare, one for the retry.
+    if (root/'failures.json').exists():
+        reply['failures']=json.loads((root/'failures.json').read_text())[bool(r['excluded'])]
     files=[stage/x for x in ['dist/bun/cli.js','src/utils/image-resize-worker.ts','src/extensions/codemode/worker.ts']]
     for x in files: x.parent.mkdir(parents=True,exist_ok=True); x.touch()
     (stage/'out').mkdir(exist_ok=True); (stage/'out/pi').unlink(missing_ok=True)
     reply.update(cli=str(files[0]),workers=list(map(str,files[1:])))
 print(json.dumps(reply))
 "#;
-        executable(&bun.path, script);
-        bun.digest = format!("{:x}", sha2::Sha256::digest(script));
+
+    #[test]
+    fn counted_transitions() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let p = profile(root);
+        fs::create_dir_all(&p.agent_dir).unwrap();
+        fs::create_dir_all(p.upstream.package_root.as_ref().unwrap()).unwrap();
+        let mut bun = compiler(root);
+        executable(&bun.path, SCRIPT);
+        bun.digest = format!("{:x}", sha2::Sha256::digest(SCRIPT));
         seed_compiler(&p, &bun);
         let adapter = root.join("adapter.js");
         fs::write(&adapter, "").unwrap();
@@ -942,6 +1005,100 @@ print(json.dumps(reply))
         assert_eq!(run(Mode::Daily), Decision::Pending);
         assert_eq!(calls().matches("build").count(), 3);
         assert_eq!(calls().matches("reuse").count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attributed_prepare_failures_retry_once() {
+        // Failures as (entry, phase), first prepare then retry; expected result, prepares, recorded.
+        type Failures = &'static [(Option<&'static str>, &'static str)];
+        type Case = (
+            Failures,
+            Failures,
+            bool,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let both: Failures = &[(Some("a"), "bundle"), (Some("b"), "inspect")];
+        let cases: [Case; 5] = [
+            (&both[..1], &[], true, &["", "a"], &["a"]),
+            (both, &[], true, &["", "a,b"], &["a", "b"]),
+            (
+                both,
+                &[(Some("c"), "bundle")],
+                false,
+                &["", "a,b"],
+                &["a", "b"],
+            ),
+            (
+                &[(Some("a"), "bundle"), (None, "patch")],
+                &[],
+                false,
+                &[""],
+                &[],
+            ),
+            (
+                &[(Some("a"), "bundle"), (Some("unknown"), "bundle")],
+                &[],
+                false,
+                &[""],
+                &[],
+            ),
+        ];
+        for (first, retry, succeeds, prepares, recorded) in cases {
+            let tmp = tempdir().unwrap();
+            let root = tmp.path();
+            let p = profile(root);
+            fs::create_dir_all(&p.agent_dir).unwrap();
+            fs::create_dir_all(p.upstream.package_root.as_ref().unwrap()).unwrap();
+            for id in ["a", "b", "c"] {
+                fs::write(p.agent_dir.join(format!("{id}.ts")), id).unwrap();
+            }
+            let failures = [first, retry].map(|list| {
+                list.iter()
+                    .map(|(id, phase)| {
+                        serde_json::json!({"entryId": id, "phase": phase, "reason": "fixture"})
+                    })
+                    .collect::<Vec<_>>()
+            });
+            fs::write(
+                root.join("failures.json"),
+                serde_json::to_vec(&failures).unwrap(),
+            )
+            .unwrap();
+            let mut bun = compiler(root);
+            executable(&bun.path, SCRIPT);
+            bun.digest = format!("{:x}", sha2::Sha256::digest(SCRIPT));
+            seed_compiler(&p, &bun);
+            let adapter = root.join("adapter.js");
+            fs::write(&adapter, "").unwrap();
+            let g = lock::acquire(&crate::profile::install_state_root(&p)).unwrap();
+
+            let result = reconcile_with(&g, &p, Mode::Launch, &adapter);
+            if succeeds {
+                assert_eq!(result.unwrap(), Decision::Pending, "{first:?}");
+            } else {
+                assert!(result.is_err(), "{first:?}");
+            }
+            let calls = fs::read_to_string(root.join("calls")).unwrap();
+            let excluded: Vec<_> = calls
+                .lines()
+                .filter_map(|line| line.strip_prefix("excluded="))
+                .collect();
+            assert_eq!(excluded, prepares, "{first:?}");
+            assert_eq!(calls.matches("build").count(), usize::from(succeeds));
+            let state: serde_json::Value = fs::read(p.state_root.join("exclusions.json"))
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+                .unwrap_or_default();
+            let mut ids: Vec<_> = state["automatic"]
+                .as_object()
+                .into_iter()
+                .flat_map(|records| records.values())
+                .map(|record| record["entry_id"].as_str().unwrap())
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(ids, recorded, "{first:?}");
+        }
     }
 
     #[test]

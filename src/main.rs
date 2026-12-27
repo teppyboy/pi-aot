@@ -2,74 +2,62 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pi_aot::model::{Env, Outcome};
+use pi_aot::model::{Command, Env, Error, Outcome};
+use pi_aot::{app, cli};
 
 fn main() -> ExitCode {
     let mut raw = std::env::args_os();
     let argv0 = raw.next().unwrap_or_else(|| OsString::from("pi-aot"));
     let args: Vec<OsString> = raw.collect();
-    let first = args.first().and_then(|arg| arg.to_str());
-    let management_help = args
-        .iter()
-        .skip(1)
-        .take_while(|arg| *arg != "--")
-        .any(|arg| arg == "-h" || arg == "--help")
-        && (matches!(
-            pi_aot::route::classify(&args),
-            pi_aot::model::Route::Manage(_)
-        ) || (first == Some("shim") && args.len() == 2));
-    if args.is_empty() || matches!(first, Some("-h" | "--help" | "help")) || management_help {
-        pi_aot::cli::help::show(&args);
-        return ExitCode::SUCCESS;
+    // The shim path: Pi's arguments never reach clap, and nothing here initialises a terminal.
+    if args.first().is_some_and(|arg| arg == "run") && args.get(1).is_none_or(|arg| arg == "--") {
+        let pi_args = args.get(2..).unwrap_or_default();
+        return match environment(argv0).and_then(|env| app::launch(&env, pi_args)) {
+            Ok(outcome) => finish(outcome),
+            Err(err) => {
+                eprintln!("pi-aot: {}", cli::escape(&err.to_string()));
+                ExitCode::from(1)
+            }
+        };
     }
-    if let Some(option) = first.filter(|s| s.starts_with('-')) {
-        if matches!(option, "--version" | "-V") {
-            println!("pi-aot {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        eprintln!(
-            "pi-aot: unknown option {}. See pi-aot --help or use pi-aot run -- for Pi options.",
-            pi_aot::cli::escape(option)
-        );
-        return ExitCode::from(2);
-    }
-    let dispatch = || {
-        let env =
-            environment(argv0).map_err(|cause| pi_aot::model::Error::new("environment", cause))?;
-        pi_aot::app::dispatch(&env, &args)
+    let request = match cli::args::parse(&args) {
+        Ok(request) => request,
+        Err(code) => return code,
     };
-    use pi_aot::model::{Command, Route};
-    let route = pi_aot::route::classify(&args);
-    let result = match route {
-        Route::Manage(cmd @ (Command::Setup | Command::Rebuild | Command::UpdateBun)) => {
-            pi_aot::cli::build(cmd, dispatch)
-        }
-        _ => dispatch(),
-    };
+    let build = matches!(
+        request.command,
+        Command::Setup | Command::Rebuild | Command::UpdateBun
+    );
+    let result = cli::build(request.command, || {
+        environment(argv0)
+            .and_then(|env| app::manage(&env, &request))
+            .inspect_err(|err| {
+                // A build ends with its own result line, which names no private detail.
+                if !build || std::env::var_os("PI_AOT_DEBUG").is_some_and(|value| value == "1") {
+                    cli::error(&err.to_string());
+                }
+            })
+    });
     match result {
         Ok(outcome) => finish(outcome),
-        Err(err) => {
-            if !matches!(
-                route,
-                Route::Manage(Command::Setup | Command::Rebuild | Command::UpdateBun)
-            ) || std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1"))
-            {
-                eprintln!("pi-aot: {}", pi_aot::cli::escape(&err.to_string()));
-            }
-            ExitCode::from(1)
-        }
+        Err(_) => ExitCode::from(1),
     }
 }
 
-fn environment(argv0: OsString) -> std::result::Result<Env, String> {
-    let cwd = std::env::current_dir().map_err(|err| format!("cannot read cwd: {err}"))?;
+fn environment(argv0: OsString) -> Result<Env, Error> {
+    let cwd = std::env::current_dir()
+        .map_err(|err| Error::new("environment", format!("cannot read cwd: {err}")))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     let home = home_dir();
     let agent_override = std::env::var_os("PI_CODING_AGENT_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let state_root = pi_aot::registry::state_root()
-        .map_err(|err| format!("cannot locate pi-aot state root: {err}"))?;
+    let state_root = pi_aot::registry::state_root().map_err(|err| {
+        Error::new(
+            "environment",
+            format!("cannot locate pi-aot state root: {err}"),
+        )
+    })?;
     Ok(Env {
         argv0,
         cwd,

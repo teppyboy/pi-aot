@@ -301,10 +301,12 @@ fn verify_entrypoints(stage: &Path, reply: &Reply) -> Result<()> {
             _ => "compile",
         };
         if std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1")) {
-            eprintln!(
-                "pi-aot: debug: {phase} in {stage:?}: {:?}",
-                excerpt(failure.reason.as_bytes())
-            );
+            crate::cli::build::above(|| {
+                eprintln!(
+                    "pi-aot: debug: {phase} in {stage:?}: {:?}",
+                    excerpt(failure.reason.as_bytes())
+                )
+            });
         }
         let reason = failure.reason.replace('\\', "/");
         let safe = match reason.strip_prefix("unsupported Pi layout: missing ") {
@@ -412,7 +414,9 @@ fn run(mut cmd: Command, stdin_bytes: Option<&[u8]>) -> Result<Output> {
 
 fn child_failure(operation: &str, output: &Output) -> String {
     if std::env::var_os("PI_AOT_DEBUG").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        eprintln!("pi-aot: debug: {operation}: {:?}", excerpt(&output.stderr));
+        crate::cli::build::above(|| {
+            eprintln!("pi-aot: debug: {operation}: {:?}", excerpt(&output.stderr))
+        });
     }
     let reason = format!(
         "{operation} failed ({}); set PI_AOT_DEBUG=1 for details",

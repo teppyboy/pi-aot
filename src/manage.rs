@@ -2,15 +2,17 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::cli::{escape, field};
+use crate::cli::view::{Section, Tone};
+use crate::cli::{self, escape};
 use crate::lock::{acquire, Guard, SyncFn};
 use crate::model::{Command, Compiler, Decision, Error, Mode, Outcome, Profile, Result, Target};
 use crate::profile::install_state_root;
-use crate::reconcile::{pending_state, PENDING_COMPILER, PENDING_FILE};
-use crate::{fetch, observe, policy, registry, rollback, scheduler, shim, store};
+use crate::reconcile::PENDING_COMPILER;
+use crate::{fetch, observe, reconcile, registry, rollback, scheduler, shim, store};
 
 mod uninstall;
 
+const ROLLBACK: &str = "Pi AOT rollback";
 const COMPILER_FILE: &str = "compiler.json";
 const COMPILERS_DIR: &str = "compilers";
 
@@ -25,14 +27,14 @@ pub fn manage(cmd: Command, p: &Profile, sync: SyncFn) -> Result<Outcome> {
     }
     match cmd {
         Command::Setup => setup(p, sync),
-        Command::Status => status(p),
+        Command::Status => cli::status::status(p, false),
         Command::Rebuild => rebuild(p, sync),
         Command::Rollback => rollback_command(p),
         Command::UpdateBun => update_bun(p, sync),
         Command::ShimInstall => {
             let root = registry::state_root()?;
             let _guard = acquire(&install_state_root(p))?;
-            shim::set_shim(&root, true)?;
+            let done = shim::install(&root, &shim::UserPath::current())?;
             if registry::enrolled(&root, p)? {
                 if let Ok(Some(generation)) = store::current(p) {
                     shim::refresh_direct(p, &generation)?;
@@ -40,6 +42,7 @@ pub fn manage(cmd: Command, p: &Profile, sync: SyncFn) -> Result<Outcome> {
                     shim::select_direct(&root, &[])?;
                 }
             }
+            cli::shim::installed(&done).print();
             Ok(Outcome::Exit(0))
         }
         Command::ShimUninstall => uninstall_shim(),
@@ -56,7 +59,7 @@ fn io_err(path: &Path, err: io::Error) -> Error {
     manage_err(format!("{}: {err}", path.display()))
 }
 
-fn current_target() -> Target {
+pub(crate) fn current_target() -> Target {
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -191,7 +194,8 @@ fn ensure_compiler(p: &Profile, allow_fetch: bool) -> Result<Compiler> {
             .read_to_string(&mut token)
             .map_err(|_| manage_err("cannot read CI download credential"))?;
     }
-    crate::cli::step("Fetch", "Download Bun Canary if needed");
+    cli::build::done("Bun needs to be downloaded".into());
+    crate::cli::step("Fetch", "Downloading Bun", "Bun ready");
     let fetched = fetch::fetch_authenticated(
         &current_target(),
         &global.join(COMPILERS_DIR),
@@ -204,7 +208,7 @@ fn ensure_compiler(p: &Profile, allow_fetch: bool) -> Result<Compiler> {
     Ok(fetched)
 }
 
-fn retry_target(p: &Profile) -> Result<Option<Compiler>> {
+pub(crate) fn retry_target(p: &Profile) -> Result<Option<Compiler>> {
     let path = p.state_root.join(PENDING_COMPILER);
     let invalid = || manage_err("invalid pending compiler; run pi-aot update-bun");
     match fs::symlink_metadata(&path) {
@@ -234,9 +238,10 @@ fn retry_target(p: &Profile) -> Result<Option<Compiler>> {
 }
 
 fn build(guard: &Guard, p: &Profile, sync: SyncFn, mode: Mode) -> Result<Decision> {
-    crate::cli::step("Check", "Find a usable compiler");
+    crate::cli::step("Check", "Checking Bun", "Bun ready");
     if let Some(target) = retry_target(p)? {
-        crate::cli::step("Retry", "Check the pending compiler");
+        cli::build::done("Found a waiting Bun update".into());
+        crate::cli::step("Retry", "Checking the Bun update", "Bun update ready");
         return try_compiler(guard, p, sync, mode, &target);
     }
     let compiler = ensure_compiler(p, mode == Mode::Setup)?;
@@ -252,17 +257,27 @@ fn setup(p: &Profile, sync: SyncFn) -> Result<Outcome> {
     let guard = acquire(&install_state_root(p))?;
     registry::register(p)?;
     let global = registry::state_root()?;
-    if scheduler::configure(&global, true).is_err() {
-        eprintln!("pi-aot: warning: daily scheduler unavailable; retry `pi-aot setup` or run `pi-aot daily` manually.");
+    if let Err(err) = scheduler::configure(&global, true) {
+        cli::warning(cli::build::unscheduled(&err));
     }
-    build(&guard, p, sync, Mode::Setup)?;
+    let decision = build(&guard, p, sync, Mode::Setup)?;
+    report_kept(&guard, p, &decision);
     Ok(Outcome::Exit(0))
 }
 
 fn rebuild(p: &Profile, sync: SyncFn) -> Result<Outcome> {
     let guard = acquire(&install_state_root(p))?;
-    build(&guard, p, sync, Mode::Rebuild)?;
+    let decision = build(&guard, p, sync, Mode::Rebuild)?;
+    report_kept(&guard, p, &decision);
     Ok(Outcome::Exit(0))
+}
+
+/// Call once the compiler selection is final: a restored compiler can keep the earlier build.
+fn report_kept(guard: &Guard, p: &Profile, decision: &Decision) {
+    if cli::reporting() && !matches!(decision, Decision::Active(_)) {
+        // A launch that cannot check the build starts official Pi.
+        cli::build::keeps(reconcile::launches_current(guard, p).unwrap_or(false));
+    }
 }
 
 fn rollback_command(p: &Profile) -> Result<Outcome> {
@@ -270,19 +285,39 @@ fn rollback_command(p: &Profile) -> Result<Outcome> {
     let current = store::current(p)?;
     let previous = store::previous(p)?;
     if current.is_none() && previous.is_none() {
-        println!("no retained generation is available for rollback");
+        cli::finish(
+            ROLLBACK,
+            "Nothing changed. There is no earlier build to restore.",
+        );
         return Ok(Outcome::Exit(0));
     }
     let snapshot = observe::observe(p, current.as_ref().map(|g| &g.candidate.snapshot), false)?;
     match rollback::rollback(&guard, p, &snapshot)? {
         Decision::Active(generation) => {
-            println!("rolled back to generation {}", escape(&generation.id));
+            let mut report =
+                cli::view::Report::new(ROLLBACK, "Automatic updates skip the build you left.");
+            report.hint = "pi-aot rebuild clears this hold.".into();
+            report.sections.push(
+                Section::new(Tone::Good, "Previous build restored").field("Build", generation.id),
+            );
+            report.print();
         }
         Decision::Official => {
-            println!("previous generation no longer matches current inputs; using official Pi");
+            let mut report =
+                cli::view::Report::new(ROLLBACK, "Run pi-aot rebuild to make a new build.");
+            report.sections.push(
+                Section::new(Tone::Warn, "Using official Pi")
+                    .text("The previous build no longer matches your Pi or extensions."),
+            );
+            report.print();
         }
         Decision::Pending | Decision::Approved(_) => {
-            println!("rollback requires validation");
+            let mut report = cli::view::Report::new(ROLLBACK, "Run pi-aot rebuild in a terminal.");
+            report.sections.push(Section::new(
+                Tone::Warn,
+                "The previous build needs testing before use",
+            ));
+            report.print();
         }
     }
     Ok(Outcome::Exit(0))
@@ -291,7 +326,7 @@ fn rollback_command(p: &Profile) -> Result<Outcome> {
 fn update_bun(p: &Profile, sync: SyncFn) -> Result<Outcome> {
     let cache = registry::state_root()?.join(COMPILERS_DIR);
     let fetched = fetch::fetch(&current_target(), &cache)?;
-    crate::cli::step("Fetched", "Verified Bun Canary");
+    crate::cli::step("Fetched", "", "");
     sync_compiler(p, sync, Mode::UpdateBun, &fetched)?;
     Ok(Outcome::Exit(0))
 }
@@ -301,7 +336,8 @@ fn sync_compiler(p: &Profile, sync: SyncFn, mode: Mode, fetched: &Compiler) -> R
     if mode == Mode::Daily && !registry::enrolled(&registry::state_root()?, p)? {
         return Ok(());
     }
-    try_compiler(&guard, p, sync, mode, fetched)?;
+    let decision = try_compiler(&guard, p, sync, mode, fetched)?;
+    report_kept(&guard, p, &decision);
     Ok(())
 }
 
@@ -329,7 +365,7 @@ fn try_compiler(
         if let Some(old) = previous.filter(|old| old != fetched) {
             write_compiler(p, COMPILER_FILE, &old)?;
             if mode == Mode::UpdateBun {
-                crate::cli::step("Restored", "Previous compiler selection");
+                crate::cli::step("Restored", "", "");
             }
         }
         if matches!(result, Ok(Decision::Pending)) {
@@ -366,117 +402,9 @@ fn daily_with(
     }
 }
 
-fn status(p: &Profile) -> Result<Outcome> {
-    let target = current_target();
-    let compiler = observe::read_compiler(p);
-    let current = store::current(p)?;
-    let pending = pending_state(p)?;
-    let pending_compiler = match retry_target(p) {
-        Ok(Some(_)) => "verified",
-        Ok(None) => "none",
-        Err(_) => "invalid",
-    };
-    let hold_generation = match &current {
-        Some(generation) => rollback::held(p, &generation.candidate.keys.native)?,
-        None => false,
-    };
-    let hold_compiler = match &compiler {
-        Ok(compiler) => rollback::held_compiler(p, compiler)?,
-        Err(_) => false,
-    };
-    let exclusions = match &current {
-        Some(generation) => policy::read(p, &generation.candidate.keys)?,
-        None => Vec::new(),
-    };
-    let upstream_ok = fs::metadata(&p.upstream.executable)
-        .map(|meta| meta.is_file())
-        .unwrap_or(false);
-
-    let package_text = p
-        .upstream
-        .package_root
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "none".to_string());
-    let exclusions_text = if exclusions.is_empty() {
-        "none".to_string()
-    } else {
-        exclusions
-            .iter()
-            .map(|item| {
-                format!(
-                    "{}:{}:{}",
-                    item.entry_id,
-                    if item.manual { "manual" } else { "automatic" },
-                    item.reason
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut recovery = Vec::new();
-    if !upstream_ok {
-        recovery.push(format!(
-            "upstream executable unavailable at {}; reinstall Pi or run `pi-aot setup --upstream <path>`",
-            p.upstream.executable.display()
-        ));
-    }
-    if compiler.is_err() {
-        recovery
-            .push("no selected compiler; run `pi-aot setup` or `pi-aot update-bun`".to_string());
-    }
-    if pending_compiler == "invalid" {
-        recovery.push("invalid pending compiler; run pi-aot update-bun".to_owned());
-    } else if pending != "none" || pending_compiler != "none" {
-        recovery.push("validation pending; run `pi-aot rebuild` interactively".to_string());
-    }
-    if hold_generation || hold_compiler {
-        recovery.push("rollback hold active; run `pi-aot rebuild`".to_string());
-    }
-    let recovery_text = if recovery.is_empty() {
-        "none".to_string()
-    } else {
-        recovery.join("; ")
-    };
-
-    field("profile", &p.id);
-    field("agent directory", &p.agent_dir.display().to_string());
-    field("upstream", &p.upstream.install_root.display().to_string());
-    field("executable", &p.upstream.executable.display().to_string());
-    field("version", &p.upstream.version);
-    field("package", &package_text);
-    field(
-        "target",
-        &format!("{} {} {}", target.os, target.arch, target.abi),
-    );
-    if let Ok(compiler) = compiler {
-        field("compiler", &compiler.path.display().to_string());
-        field("revision", &compiler.revision);
-        field("digest", &compiler.digest);
-    } else {
-        field("compiler", "unavailable");
-    }
-    field(
-        "recorded generation",
-        current.as_ref().map_or("none", |g| g.id.as_str()),
-    );
-    field(
-        "holds",
-        &format!("generation={hold_generation} compiler={hold_compiler}"),
-    );
-    field("pending", pending);
-    field("pending compiler", pending_compiler);
-    field(
-        "pending file",
-        &p.state_root.join(PENDING_FILE).display().to_string(),
-    );
-    field("exclusions", &exclusions_text);
-    field("recovery", &recovery_text);
-    Ok(Outcome::Exit(0))
-}
-
 pub(crate) fn uninstall_shim() -> Result<Outcome> {
-    shim::set_shim(&registry::state_root()?, false)?;
+    let done = shim::uninstall(&registry::state_root()?, &shim::UserPath::current())?;
+    cli::shim::uninstalled(&done).print();
     Ok(Outcome::Exit(0))
 }
 
@@ -526,9 +454,14 @@ mod tests {
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains("recorded generation: "));
-        assert!(!stdout.contains("recorded generation: none"));
-        assert!(stdout.lines().any(|line| line == "recovery: none"));
+        assert!(stdout.contains("Compiled build out of date\n"), "{stdout}");
+        let build = stdout
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Build "))
+            .unwrap();
+        assert_eq!(build.trim().len(), 64);
+        assert!(!stdout.contains("Nothing to do."));
+        assert!(stdout.contains("\nRun pi-aot rebuild"));
         true
     }
 
@@ -692,7 +625,7 @@ mod tests {
         select_compiler(pending, &c1);
         publish_current(pending, &c1);
 
-        super::status(pending).unwrap();
+        crate::cli::status::status(pending, true).unwrap();
         *FAIL_PROFILE.lock().unwrap() = Some(failing.id.clone());
         *PENDING_PROFILE.lock().unwrap() = Some(pending.id.clone());
         SYNC_CALLS.lock().unwrap().clear();

@@ -1,5 +1,6 @@
 //! Remove only recognized profile outputs while enrollment and leases protect retries.
 use super::{io_err, manage_err};
+use crate::cli::view::{Report, Section, Tone};
 use crate::{
     lock::acquire,
     model::{Outcome, Profile, Result},
@@ -293,17 +294,25 @@ pub(super) fn remove(p: &Profile) -> Result<Outcome> {
     if !remaining.is_empty() {
         shim::select_direct(&global, &remaining)?;
     }
+    let mut shim_done = None;
     registry::remove_with(p, |last| {
         if last {
             scheduler::configure(&global, false)?;
-            shim::remove_locked(&global)?;
+            shim_done = Some(shim::remove_locked(&global, &shim::UserPath::current())?);
         }
         if let Some(state) = &state {
             remove_state(state, p, &manifests)?;
         }
         Ok(())
     })?;
-    crate::cli::field("Removed Pi AOT profile", &p.id);
-    println!("upstream Pi left untouched. Remove the pi-aot package with its installer.");
+    let mut report = Report::new("Pi AOT uninstall", "Your Pi installation is unchanged.");
+    report.hint = "Remove the pi-aot program with its installer.".into();
+    report.sections.push(
+        Section::new(Tone::Good, "Profile removed").field("Profile", p.agent_dir.to_string_lossy()),
+    );
+    report
+        .sections
+        .extend(shim_done.iter().flat_map(crate::cli::shim::removed));
+    report.print();
     Ok(Outcome::Exit(0))
 }

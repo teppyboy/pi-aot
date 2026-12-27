@@ -1,6 +1,62 @@
 //! Optional user `pi` shim deployed under `<PI_AOT_HOME>/bin`.
 //!
-//! Print PATH instructions instead of mutating user shell profiles.
+//! PATH ownership is recorded separately from shim file ownership.
+
+#[cfg(unix)]
+mod unix;
+#[cfg(any(windows, test))]
+mod windows;
+#[cfg(unix)]
+pub(crate) use unix::UserPath;
+#[cfg(windows)]
+pub(crate) use windows::UserPath;
+
+/// What `UserPath::add` did so that new terminals find the shim first.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Added {
+    /// The directory was already there, from the user or an earlier install.
+    Already,
+    /// Changed the named place, such as `~/.bashrc` or `your user PATH`.
+    Changed(String),
+    /// Left everything alone. `step` is the exact line or action for the user.
+    Manual { reason: String, step: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PathAdded {
+    pub change: Added,
+    /// Another `pi` that a new terminal would still run first.
+    pub shadowed_by: Option<PathBuf>,
+}
+
+/// What `UserPath::remove` did with the recorded change.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PathRemoved {
+    /// No recorded change, or the user already removed it.
+    Nothing,
+    Changed(String),
+    /// The recorded change was edited or cannot be removed safely.
+    Manual {
+        reason: String,
+        step: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Installed {
+    pub new: bool,
+    pub bin: PathBuf,
+    pub path: PathAdded,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Uninstalled {
+    /// An owned shim was removed now.
+    pub removed: bool,
+    /// Someone else's command still at the shim location.
+    pub foreign: Option<PathBuf>,
+    pub path: PathRemoved,
+}
 
 use std::fs;
 use std::io;
@@ -212,80 +268,49 @@ fn checked_bin(root: &Path) -> Result<PathBuf> {
     Ok(bin)
 }
 
-pub fn set_shim(root: &Path, enabled: bool) -> Result<()> {
+pub(crate) fn install(root: &Path, user: &UserPath) -> Result<Installed> {
     let bin = checked_bin(root)?;
     let _guard = crate::lock::acquire_registry(root)?;
     let file = shim_file(&bin);
-    if enabled {
-        if owned_link(&file).is_none() {
-            deploy_shim(&bin, &file)?;
-        }
-        eprintln!(
-            "Shim installed. Add {} to the front of your user PATH to enable the shim.",
-            crate::cli::escape(&bin.display().to_string())
-        );
-        Ok(())
-    } else {
-        remove_locked(root)?;
-        match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                println!("Pi AOT shim is absent. Remove its directory from PATH if needed.")
-            }
-            Err(e) => return Err(io_error(&file, e)),
-            Ok(_) => println!("Left an unowned command in place."),
-        }
-        Ok(())
+    let new = fs::symlink_metadata(&file).is_err();
+    if owned_link(&file).is_none() {
+        deploy_shim(&bin, &file)?;
     }
+    let path = user.add(root, &bin);
+    Ok(Installed { new, bin, path })
+}
+
+pub(crate) fn uninstall(root: &Path, user: &UserPath) -> Result<Uninstalled> {
+    checked_bin(root)?;
+    let _guard = crate::lock::acquire_registry(root)?;
+    remove_locked(root, user)
 }
 
 // Caller holds the registry lock, including during last-profile removal.
-pub(crate) fn remove_locked(root: &Path) -> Result<()> {
+pub(crate) fn remove_locked(root: &Path, user: &UserPath) -> Result<Uninstalled> {
     let bin = checked_bin(root)?;
     let file = shim_file(&bin);
+    let exists = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_error(path, e)),
+    };
+    let before = exists(&file)?;
     if owned_link(&file).is_some() {
         fs::remove_file(&file).map_err(|e| io_error(&file, e))?;
     } else {
         remove_shim(&file)?;
     }
+    let after = exists(&file)?;
     let marker = bin.join(OWNER);
-    if fs::symlink_metadata(&file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && link_owner(&marker).is_some()
-    {
+    if !after && link_owner(&marker).is_some() {
         fs::remove_file(&marker).map_err(|e| io_error(&marker, e))?;
     }
-    Ok(())
-}
-
-/// Windows user PATH value transform. Pure and fixture-testable off Windows.
-/// Removes or prepends only the exact owned shim directory, preserving every
-/// other entry byte-for-byte and returning `current` unchanged when no edit is
-/// needed.
-pub fn edit_windows_path(current: &str, shim_dir: &Path, enabled: bool) -> Result<String> {
-    let owned = shim_dir.to_string_lossy();
-    let same = |part: &str| {
-        let norm = |s: &str| {
-            s.trim()
-                .trim_matches('"')
-                .trim_end_matches('\\')
-                .to_string()
-        };
-        let entry = norm(part);
-        !entry.is_empty() && entry.eq_ignore_ascii_case(&norm(&owned))
-    };
-    if enabled {
-        if current.split(';').any(same) {
-            return Ok(current.to_string());
-        }
-        if current.is_empty() {
-            return Ok(owned.to_string());
-        }
-        return Ok(format!("{};{}", owned, current));
-    }
-    if !current.split(';').any(same) {
-        return Ok(current.to_string());
-    }
-    let kept: Vec<&str> = current.split(';').filter(|part| !same(part)).collect();
-    Ok(kept.join(";"))
+    Ok(Uninstalled {
+        removed: before && !after,
+        path: user.remove(root, &bin),
+        foreign: after.then_some(file),
+    })
 }
 
 fn shim_file(dir: &Path) -> PathBuf {
@@ -392,26 +417,27 @@ mod tests {
         use std::os::unix::fs::symlink;
         let t = temp();
         let root = t.path();
+        let user = UserPath::fixture(root);
         let pi = root.join("bin/pi");
         let a = root.join("a");
         let b = root.join("b");
         retarget(root, Some(&a)).unwrap();
         assert!(!pi.is_symlink());
-        set_shim(root, true).unwrap();
+        install(root, &user).unwrap();
         retarget(root, Some(&a)).unwrap();
         assert_eq!(fs::read_link(&pi).unwrap(), a);
-        set_shim(root, true).unwrap();
+        install(root, &user).unwrap();
         retarget(root, Some(&b)).unwrap();
         assert_eq!(fs::read_link(&pi).unwrap(), b);
         retarget(root, None).unwrap();
         assert!(fs::read_to_string(&pi).unwrap().contains(MARKER));
         retarget(root, Some(&b)).unwrap();
-        set_shim(root, false).unwrap();
+        uninstall(root, &user).unwrap();
         assert!(!pi.is_symlink());
         symlink(&a, &pi).unwrap();
         retarget(root, Some(&b)).unwrap();
-        assert!(set_shim(root, true).is_err());
-        set_shim(root, false).unwrap();
+        assert!(install(root, &user).is_err());
+        uninstall(root, &user).unwrap();
         assert_eq!(fs::read_link(&pi).unwrap(), a);
     }
 
@@ -419,6 +445,7 @@ mod tests {
     fn foreign_pi() {
         let t = temp();
         let root = t.path().join("state");
+        let user = UserPath::fixture(t.path());
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let foreign = shim_file(&bin);
@@ -427,13 +454,13 @@ mod tests {
         let original = b"# existing\nexport PATH=\"/foreign/bin:$PATH\"\n";
         fs::write(&profile, original).unwrap();
 
-        let err = set_shim(&root, true).unwrap_err();
+        let err = install(&root, &user).unwrap_err();
         assert!(err.cause.contains("foreign"), "unexpected error: {err}");
         assert_eq!(read(&foreign), b"#!/bin/sh\necho foreign\n");
         assert_eq!(read(&profile), original);
 
-        set_shim(&root, false).unwrap();
-        set_shim(&root, false).unwrap();
+        uninstall(&root, &user).unwrap();
+        uninstall(&root, &user).unwrap();
         assert_eq!(read(&foreign), b"#!/bin/sh\necho foreign\n");
         assert_eq!(read(&profile), original);
     }
@@ -442,10 +469,11 @@ mod tests {
     #[test]
     fn foreign_bin_link() {
         let t = temp();
+        let user = UserPath::fixture(t.path());
         let foreign = t.path().join("foreign");
         fs::create_dir(&foreign).unwrap();
         std::os::unix::fs::symlink(&foreign, t.path().join("bin")).unwrap();
-        assert!(set_shim(t.path(), true).is_err());
+        assert!(install(t.path(), &user).is_err());
         assert!(!foreign.join("pi").exists());
     }
 
@@ -453,11 +481,12 @@ mod tests {
     fn unix_profile_edits() {
         let t = temp();
         let root = t.path().join("state");
+        let user = UserPath::fixture(t.path());
         let profile = t.path().join("profile");
         let original = b"# keep me\nexport FOO=1\n";
         fs::write(&profile, original).unwrap();
 
-        set_shim(&root, true).unwrap();
+        install(&root, &user).unwrap();
         let shim = shim_file(&root.join("bin"));
         let body = fs::read_to_string(&shim).unwrap();
         assert!(body.contains(MARKER));
@@ -468,27 +497,14 @@ mod tests {
         let enabled = read(&profile);
         assert_eq!(enabled, original);
 
-        set_shim(&root, true).unwrap();
+        install(&root, &user).unwrap();
         assert_eq!(read(&profile), enabled);
 
-        set_shim(&root, false).unwrap();
+        uninstall(&root, &user).unwrap();
         assert!(!shim.exists());
         assert_eq!(read(&profile), original);
 
-        set_shim(&root, false).unwrap();
+        uninstall(&root, &user).unwrap();
         assert_eq!(read(&profile), original);
-    }
-
-    #[test]
-    fn windows_user_path_fixture() {
-        let shim = PathBuf::from(r"C:\Fixture\.pi-aot\bin");
-        let original = r"C:\Fixture\bin;C:\Other";
-        let enabled = edit_windows_path(original, &shim, true).unwrap();
-        assert_ne!(enabled, original);
-        assert!(enabled.starts_with(r"C:\Fixture\.pi-aot\bin;"));
-        assert!(enabled.ends_with(r";C:\Fixture\bin;C:\Other"));
-        assert_eq!(edit_windows_path(&enabled, &shim, true).unwrap(), enabled);
-        assert_eq!(edit_windows_path(&enabled, &shim, false).unwrap(), original);
-        assert_eq!(edit_windows_path(original, &shim, false).unwrap(), original);
     }
 }

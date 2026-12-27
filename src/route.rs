@@ -1,32 +1,6 @@
 use std::ffi::OsString;
 
-use crate::model::{Command, OfficialScope, Route};
-
-pub fn classify(argv: &[OsString]) -> Route {
-    let Some(first) = argv.first().and_then(|arg| arg.to_str()) else {
-        return Route::Official(None);
-    };
-    match first {
-        "setup" => Route::Manage(Command::Setup),
-        "status" => Route::Manage(Command::Status),
-        "rebuild" => Route::Manage(Command::Rebuild),
-        "rollback" => Route::Manage(Command::Rollback),
-        "update-bun" => Route::Manage(Command::UpdateBun),
-        "uninstall" => Route::Manage(Command::Uninstall),
-        "daily" => Route::Manage(Command::Daily),
-        "shim" => match argv.get(1).and_then(|arg| arg.to_str()) {
-            Some("install") => Route::Manage(Command::ShimInstall),
-            Some("uninstall") => Route::Manage(Command::ShimUninstall),
-            _ => Route::Official(None),
-        },
-        "run" => match argv.get(1) {
-            None => classify_pi(&[]),
-            Some(separator) if separator.to_str() == Some("--") => classify_pi(&argv[2..]),
-            Some(_) => Route::Official(None),
-        },
-        _ => Route::Official(None),
-    }
-}
+use crate::model::{OfficialScope, Route};
 
 pub fn classify_pi(argv: &[OsString]) -> Route {
     let Ok((_, argv)) = crate::profile::split_agent_dir(argv) else {
@@ -159,24 +133,10 @@ mod tests {
         classify_pi(&args(items))
     }
 
-    fn pi_aot(items: &[&str]) -> Route {
-        classify(&args(items))
-    }
-
     #[test]
     fn agent_dir_precedes_routing() {
-        let original = args(&[
-            "run",
-            "--",
-            "--agent-dir",
-            "a",
-            "update",
-            "--agent-dir",
-            "b",
-            "--all",
-        ]);
         assert_eq!(
-            classify(&original),
+            classifies(&["--agent-dir", "a", "update", "--agent-dir", "b", "--all"]),
             Route::Official(Some(OfficialScope::Both))
         );
         assert_eq!(
@@ -222,39 +182,29 @@ mod tests {
     }
 
     #[test]
-    fn management_vs_run_and_shim() {
-        assert_eq!(pi_aot(&["setup"]), Route::Manage(Command::Setup));
-        assert_eq!(pi_aot(&["status"]), Route::Manage(Command::Status));
-        assert_eq!(pi_aot(&["rebuild"]), Route::Manage(Command::Rebuild));
-        assert_eq!(pi_aot(&["rollback"]), Route::Manage(Command::Rollback));
-        assert_eq!(pi_aot(&["update-bun"]), Route::Manage(Command::UpdateBun));
-        assert_eq!(pi_aot(&["uninstall"]), Route::Manage(Command::Uninstall));
-        assert_eq!(pi_aot(&["daily"]), Route::Manage(Command::Daily));
-        assert_eq!(
-            pi_aot(&["shim", "install"]),
-            Route::Manage(Command::ShimInstall)
-        );
-        assert_eq!(
-            pi_aot(&["shim", "uninstall"]),
-            Route::Manage(Command::ShimUninstall)
-        );
-        assert_eq!(pi_aot(&["shim"]), Route::Official(None));
-        assert_eq!(pi_aot(&["shim", "bogus"]), Route::Official(None));
-
-        assert_eq!(pi_aot(&["run", "--"]), Route::Launch);
-        assert_eq!(pi_aot(&["run", "--", "--self"]), Route::Launch);
-        assert_eq!(
-            pi_aot(&["run", "--", "update", "--extensions"]),
-            Route::Official(Some(OfficialScope::Extensions))
-        );
-        assert_eq!(
-            pi_aot(&["run", "--", "install", "npm:pkg"]),
-            Route::Official(Some(OfficialScope::Extensions))
-        );
-        assert_eq!(pi_aot(&["run", "--", "--help"]), Route::Official(None));
-        assert_eq!(pi_aot(&["run", "update"]), Route::Official(None));
-
+    fn manager_names_are_ordinary_pi_arguments() {
+        for name in [
+            "setup",
+            "status",
+            "rebuild",
+            "rollback",
+            "update-bun",
+            "daily",
+            "shim",
+        ] {
+            assert_eq!(classifies(&[name]), Route::Launch, "{name}");
+        }
+        assert_eq!(classifies(&[]), Route::Launch);
         assert_eq!(classifies(&["--self"]), Route::Launch);
+        assert_eq!(
+            classifies(&["update", "--extensions"]),
+            Route::Official(Some(OfficialScope::Extensions))
+        );
+        assert_eq!(
+            classifies(&["install", "npm:pkg"]),
+            Route::Official(Some(OfficialScope::Extensions))
+        );
+        assert_eq!(classifies(&["--help"]), Route::Official(None));
         assert_eq!(
             classifies(&["update"]),
             Route::Official(Some(OfficialScope::SelfOnly))
@@ -437,7 +387,5 @@ mod tests {
             classifies(&["update", "-l", "npm:pkg"]),
             Route::Official(None)
         );
-        assert_eq!(pi_aot(&["frobnicate"]), Route::Official(None));
-        assert_eq!(pi_aot(&[]), Route::Official(None));
     }
 }

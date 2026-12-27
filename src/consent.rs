@@ -5,15 +5,13 @@
 //! keys to [`recheck`] immediately before probing or activation, so a swapped
 //! extension symlink invalidates the stored permit before any code runs.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
-
-#[cfg(any(unix, windows))]
-use std::io::{BufReader, IsTerminal};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cli::{build, prompt};
 use crate::model::{Decision, Error, Keys, Mode, Permit, PermitScope, Profile, Result};
 
 const CONSENT_SCHEMA: u32 = 1;
@@ -24,12 +22,6 @@ const CONSENT_FILE: &str = "consent.json";
 struct ConsentRecord {
     schema: u32,
     permit: Permit,
-}
-
-struct Terminal {
-    color: bool,
-    input: Box<dyn BufRead>,
-    output: Box<dyn Write>,
 }
 
 fn expected_permit(p: &Profile, k: &Keys) -> Permit {
@@ -46,16 +38,10 @@ fn expected_permit(p: &Profile, k: &Keys) -> Permit {
 /// Returns a stored matching approval, or prompts only for interactive setup/rebuild.
 pub fn authorize(p: &Profile, k: &Keys, mode: Mode) -> Result<Decision> {
     authorize_with(p, k, mode, |entries| {
-        let Some(mut terminal) = open_terminal() else {
-            return false;
-        };
-        render_prompt(
-            terminal.color,
-            &p.agent_dir,
-            entries,
-            &mut *terminal.input,
-            &mut *terminal.output,
-        )
+        build::pause();
+        let answer = prompt::ask(&p.agent_dir, entries);
+        build::answered(answer);
+        answer == prompt::Answer::Yes
     })
 }
 
@@ -86,7 +72,7 @@ fn authorize_with(
     let expected = expected_permit(p, k);
     if let Some(stored) = load_consent(p)? {
         if stored == expected {
-            crate::cli::step("Approved", "Reuse matching permission");
+            crate::cli::step("Approved", "", "");
             return Ok(Decision::Approved(stored));
         }
     }
@@ -99,202 +85,6 @@ fn authorize_with(
     }
     save_consent(p, &expected)?;
     Ok(Decision::Approved(expected))
-}
-
-fn display_path(path: &str, windows: bool) -> String {
-    if !windows {
-        return path.to_owned();
-    }
-    let Some(rest) = path.strip_prefix(r"\\?\") else {
-        return path.to_owned();
-    };
-    let unc = rest.strip_prefix(r"UNC\");
-    let tail = if let Some(network) = unc {
-        if network.split('\\').count() < 2 {
-            return path.to_owned();
-        }
-        network
-    } else if matches!(
-        rest.as_bytes(),
-        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]
-    ) {
-        &rest[3..]
-    } else {
-        return path.to_owned();
-    };
-    // Verbatim paths can name files that ordinary Win32 paths cannot.
-    if tail.split('\\').any(|part| {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_uppercase();
-        part.is_empty()
-            || part.ends_with([' ', '.'])
-            || part.contains(['/', ':', '*', '?', '"', '<', '>', '|'])
-            || part.chars().any(char::is_control)
-            || matches!(
-                stem.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-            )
-            || matches!(
-                stem.strip_prefix("COM")
-                    .or_else(|| stem.strip_prefix("LPT")),
-                Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-            )
-    }) {
-        return path.to_owned();
-    }
-    match unc {
-        Some(network) => format!(r"\\{network}"),
-        None => rest.to_owned(),
-    }
-}
-
-fn entry_label(base: &str, id: &str, windows: bool) -> String {
-    let source = display_path(id.strip_prefix("global:").unwrap_or(id), windows);
-    let sep = if windows { '\\' } else { '/' };
-    let relative = source
-        .strip_prefix(base.trim_end_matches(sep))
-        .and_then(|s| s.strip_prefix(sep));
-    if let Some(path) = relative.filter(|p| {
-        !p.split(sep).any(|part| matches!(part, "" | "." | "..")) && !(windows && p.contains('/'))
-    }) {
-        let npm = if windows {
-            "npm\\node_modules\\"
-        } else {
-            "npm/node_modules/"
-        };
-        let (group, tail) = if let Some(tail) = path.strip_prefix(npm) {
-            ("npm", tail)
-        } else {
-            match path.split_once(sep) {
-                Some(("git", tail)) => ("Git", tail),
-                Some(("extensions", tail)) => ("Local", tail),
-                _ => ("Base", path),
-            }
-        };
-        return format!("{group:<5}  {}", crate::cli::escape(tail));
-    }
-    format!("Other  {}", crate::cli::escape(&source))
-}
-
-#[cfg(test)]
-fn prompt_for_probe(
-    agent: &Path,
-    entries: &[String],
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-) -> bool {
-    render_prompt(false, agent, entries, input, output)
-}
-
-fn render_prompt(
-    color: bool,
-    agent: &Path,
-    entries: &[String],
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-) -> bool {
-    let mut text = String::from("pi-aot needs permission to probe these enabled global entries:\n");
-    if entries.is_empty() {
-        text.push_str("  (none)\n");
-    } else {
-        let base = display_path(&agent.to_string_lossy(), cfg!(windows));
-        text.push_str(&format!("Base: {}\n", crate::cli::escape(&base)));
-        let labels: Vec<_> = entries
-            .iter()
-            .map(|id| entry_label(&base, id, cfg!(windows)))
-            .collect();
-        let sep = std::path::MAIN_SEPARATOR;
-        for (group, root) in [
-            ("Local", "extensions"),
-            ("Git", "git"),
-            ("npm", "npm/node_modules"),
-        ] {
-            if labels.iter().any(|label| label.starts_with(group)) {
-                text.push_str(&format!(
-                    "  {group:<5} = {}{sep}\n",
-                    root.replace('/', std::path::MAIN_SEPARATOR_STR)
-                ));
-            }
-        }
-        text.push('\n');
-        let mut counts = std::collections::HashMap::new();
-        for label in &labels {
-            *counts.entry(label).or_insert(0usize) += 1;
-        }
-        for (label, id) in labels.iter().zip(entries) {
-            text.push_str("  - ");
-            if counts[label] > 1 {
-                // Quote the original spelling so literal escapes remain distinguishable.
-                text.push_str(&crate::cli::escape(&format!("Source {id:?}")));
-            } else {
-                let (group, path) = label.split_at(5);
-                text.push_str(&crate::cli::style(group, color));
-                text.push_str(path);
-            }
-            text.push('\n');
-        }
-    }
-    text.push_str(
-        "\nProbing launches Pi with a disposable profile, which is not a sandbox.\nIt may read or write files on the filesystem, access the network,\nor cause other side effects.\n",
-    );
-    text.push_str("Approval covers this probe only and does not confirm validation success.\n");
-    text.push_str("Approve this probe? [y/N] ");
-    if output.write_all(text.as_bytes()).is_err() || output.flush().is_err() {
-        return false;
-    }
-    let mut line = String::new();
-    let answer = input.read_line(&mut line);
-    // A terminal need not echo the answer (in particular on EOF).
-    if writeln!(output).is_err() || output.flush().is_err() || answer.is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
-#[cfg(unix)]
-fn open_terminal() -> Option<Terminal> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-        .ok()?;
-    if !file.is_terminal() {
-        return None;
-    }
-    let input = file.try_clone().ok()?;
-    Some(Terminal {
-        input: Box::new(BufReader::new(input)),
-        color: crate::cli::supports_color(&file),
-        output: Box::new(file),
-    })
-}
-
-#[cfg(windows)]
-fn open_terminal() -> Option<Terminal> {
-    let input = OpenOptions::new().read(true).open("CONIN$").ok()?;
-    // IsTerminal calls GetConsoleMode, which requires GENERIC_READ even on CONOUT$.
-    let output = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("CONOUT$")
-        .ok()?;
-    if !input.is_terminal() || !output.is_terminal() {
-        return None;
-    }
-    Some(Terminal {
-        input: Box::new(BufReader::new(input)),
-        color: crate::cli::supports_color(&output),
-        output: Box::new(output),
-    })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_terminal() -> Option<Terminal> {
-    None
 }
 
 fn load_consent(p: &Profile) -> Result<Option<Permit>> {
@@ -422,7 +212,6 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::cell::Cell;
     use std::fs;
-    use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
     #[cfg(unix)]
@@ -564,10 +353,9 @@ mod tests {
         let (p, link, runtime, before) = fixture(root);
         assert_eq!(before.probe.len(), 64);
 
-        let mut output = Vec::new();
-        let mut input = Cursor::new(b"yes\n".to_vec());
+        let mut output = String::new();
         let decision = authorize_with(&p, &before, Mode::Setup, |entries| {
-            prompt_for_probe(&p.agent_dir, entries, &mut input, &mut output)
+            prompt::replay(&p.agent_dir, entries, "yes\n", &mut output)
         })
         .unwrap();
         let permit = match decision {
@@ -582,7 +370,7 @@ mod tests {
             PermitScope::Approved(vec!["embedded".into(), "runtime".into()]),
             "runtime entries stay in the approved scope"
         );
-        assert!(String::from_utf8(output).unwrap().contains("embedded"));
+        assert!(output.contains("embedded"));
 
         let target_two = root.join("entry-target-two.ts");
         fs::write(&target_two, b"export default 'two';\n").unwrap();
@@ -614,100 +402,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_and_literal_paths() {
-        assert_eq!(display_path(r"\\?\C:\agent", true), r"C:\agent");
-        assert_eq!(
-            display_path(r"\\?\UNC\server\share\agent", true),
-            r"\\server\share\agent"
-        );
-        assert_eq!(
-            entry_label(r"C:\agent", r"global:\\?\C:\agent\git\team\index.ts", true),
-            r"Git    team\index.ts"
-        );
-        for path in [
-            r"\\.\device",
-            r"\\?\Volume{a}\f",
-            r"\\?\C:\nul.txt",
-            r"\\?\C:\name.",
-            r"\\server\share\f",
-        ] {
-            assert_eq!(display_path(path, true), path);
-        }
-        assert_eq!(
-            entry_label("/agent", r"global:/agent/git\literal", false),
-            r"Base   git\literal"
-        );
-        assert_eq!(
-            entry_label("/agent", "global:/agent/../outside", false),
-            "Other  /agent/../outside"
-        );
-    }
-
-    #[test]
-    fn colliding_labels_show_original_spellings() {
-        let entries = ["global:/agent/x".into(), "/agent/x".into()];
-        let mut output = Vec::new();
-        assert!(prompt_for_probe(
-            Path::new("/agent"),
-            &entries,
-            &mut &b"Y\n"[..],
-            &mut output
-        ));
-        let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Source \"global:/agent/x\""));
-        assert!(text.contains("Source \"/agent/x\""));
-    }
-
-    #[test]
-    fn prompt_escapes_control_characters() {
-        let mut output = Vec::new();
-        assert!(!prompt_for_probe(
-            Path::new("/agent"),
-            &["bad\n\x1b[2J\u{202e}".into()],
-            &mut &b"n\n"[..],
-            &mut output
-        ));
-        assert!(!output.contains(&0x1b));
-        assert!(!String::from_utf8(output).unwrap().contains('\u{202e}'));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn prompt_identifies_locations_and_defaults_to_no_on_eof() {
-        let entries = [
-            "global:/agent/extensions/a/index.ts",
-            "global:/agent/git/team/index.ts",
-            "global:/agent/npm/node_modules/@scope/pkg/index.ts",
-            "global:/agent2/index.ts",
-        ]
-        .map(String::from);
-        let mut output = Vec::new();
-        assert!(!prompt_for_probe(
-            Path::new("/agent"),
-            &entries,
-            &mut &b""[..],
-            &mut output
-        ));
-        let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("Base: /agent"));
-        assert!(text.contains("Local  a/index.ts"));
-        assert!(text.contains("Git    team/index.ts"));
-        assert!(text.contains("npm    @scope/pkg/index.ts"));
-        assert!(text.contains("/agent2/index.ts"));
-        assert!(text.ends_with("Approve this probe? [y/N] \n"));
-    }
-
-    #[test]
     fn refusal() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let (p, _link, _runtime, k) = fixture(root);
 
-        let mut output = Vec::new();
-        let mut input = Cursor::new(b"\n".to_vec());
+        let mut prompt = String::new();
         let probes = Cell::new(0u32);
         let decision = authorize_with(&p, &k, Mode::Setup, |entries| {
-            prompt_for_probe(&p.agent_dir, entries, &mut input, &mut output)
+            prompt::replay(&p.agent_dir, entries, "\n", &mut prompt)
         })
         .unwrap();
         if matches!(decision, Decision::Approved(_)) {
@@ -716,11 +419,10 @@ mod tests {
         assert_eq!(decision, Decision::Pending);
         assert_eq!(probes.get(), 0, "refusal runs zero probes");
 
-        let prompt = String::from_utf8(output).unwrap();
         assert!(prompt.contains("embedded"));
         assert!(prompt.contains("runtime"));
         let lower = prompt.to_ascii_lowercase();
-        assert!(lower.contains("filesystem"));
+        assert!(lower.contains("read and change your files"));
         assert!(lower.contains("network"));
         assert!(prompt.contains("[y/N]"), "default answer must be no");
         assert!(
@@ -728,10 +430,9 @@ mod tests {
             "refusal must not store an approval"
         );
 
-        let mut output = Vec::new();
-        let mut input = Cursor::new(b"no\n".to_vec());
+        let mut prompt = String::new();
         let decision = authorize_with(&p, &k, Mode::Setup, |entries| {
-            prompt_for_probe(&p.agent_dir, entries, &mut input, &mut output)
+            prompt::replay(&p.agent_dir, entries, "no\n", &mut prompt)
         })
         .unwrap();
         assert_eq!(decision, Decision::Pending);

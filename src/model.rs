@@ -119,7 +119,6 @@ pub enum OfficialScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
-    Manage(Command),
     Launch,
     Official(Option<OfficialScope>),
 }

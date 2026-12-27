@@ -1,78 +1,35 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::cli::{self, args::Request};
 use crate::model::{Command, Decision, Env, Error, Mode, Outcome, Profile, Result, Route};
 use crate::{forward, lock, manage, mutate, profile, reconcile, resolve, route, store};
 
-pub fn dispatch(env: &Env, args: &[OsString]) -> Result<Outcome> {
-    match route::classify(args) {
-        Route::Manage(cmd) => dispatch_manage(env, args, cmd),
+/// Start Pi. `args` are Pi's own and stay untouched.
+pub fn launch(env: &Env, args: &[OsString]) -> Result<Outcome> {
+    match route::classify_pi(args) {
         Route::Launch => dispatch_launch(env, args),
-        Route::Official(_) => dispatch_official(env, args),
+        _ => dispatch_official(env, args),
     }
 }
 
-fn invocation_args(args: &[OsString]) -> &[OsString] {
-    let run = args.first().and_then(|arg| arg.to_str()) == Some("run");
-    let separator = args.get(1).and_then(|arg| arg.to_str()) == Some("--");
-    if run && args.len() == 1 {
-        &[]
-    } else if run && separator {
-        &args[2..]
-    } else {
-        args
+pub fn manage(env: &Env, request: &Request) -> Result<Outcome> {
+    match request.command {
+        Command::Daily => return manage::run_daily(reconcile::reconcile),
+        Command::ShimUninstall => return manage::uninstall_shim(),
+        _ => {}
     }
-}
-
-fn dispatch_manage(env: &Env, args: &[OsString], cmd: Command) -> Result<Outcome> {
-    let explicit = manager_options(args, cmd)?;
-    if cmd == Command::Daily {
-        return manage::run_daily(reconcile::reconcile);
+    let upstream = resolve::resolve(env, request.upstream.as_deref())?;
+    let agent_dir: Vec<OsString> = request
+        .agent_dir
+        .iter()
+        .flat_map(|dir| ["--agent-dir".into(), dir.into()])
+        .collect();
+    let profile = profile::select(env, &upstream, &agent_dir)?;
+    if request.command == Command::Status {
+        return cli::status::status(&profile, request.verbose);
     }
-    if cmd == Command::ShimUninstall {
-        return manage::uninstall_shim();
-    }
-    let upstream = resolve::resolve(env, explicit.as_deref())?;
-    let profile = profile::select(env, &upstream, args)?;
-    manage::manage(cmd, &profile, reconcile::reconcile)
-}
-
-fn manager_options(args: &[OsString], cmd: Command) -> Result<Option<PathBuf>> {
-    let shim = matches!(cmd, Command::ShimInstall | Command::ShimUninstall);
-    let mut options = args.iter().skip(if shim { 2 } else { 1 });
-    let mut explicit = None;
-    while let Some(arg) = options.next() {
-        let path =
-            |value: &&OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
-        match arg.to_str() {
-            Some("--agent-dir") if cmd != Command::Daily => {
-                options
-                    .next()
-                    .filter(path)
-                    .ok_or_else(|| Error::new("app", "--agent-dir requires a directory"))?;
-            }
-            Some("--upstream") if cmd == Command::Setup => {
-                explicit =
-                    Some(PathBuf::from(options.next().filter(path).ok_or_else(
-                        || Error::new("app", "--upstream requires a path"),
-                    )?));
-            }
-            Some(text) if cmd == Command::Setup && text.starts_with("--upstream=") => {
-                let value = &text["--upstream=".len()..];
-                if value.is_empty() {
-                    return Err(Error::new("app", "--upstream requires a path"));
-                }
-                explicit = Some(PathBuf::from(value));
-            }
-            _ => {
-                return Err(Error::new(
-                    "app",
-                    "unexpected manager argument; use pi-aot run -- for Pi commands",
-                ))
-            }
-        }
-    }
-    Ok(explicit)
+    manage::manage(request.command, &profile, reconcile::reconcile)
 }
 
 fn enrolled(env: &Env, profile: &Profile) -> bool {
@@ -82,8 +39,7 @@ fn enrolled(env: &Env, profile: &Profile) -> bool {
     })
 }
 
-fn dispatch_launch(env: &Env, args: &[OsString]) -> Result<Outcome> {
-    let pi_args = invocation_args(args);
+fn dispatch_launch(env: &Env, pi_args: &[OsString]) -> Result<Outcome> {
     let upstream = resolve::resolve(env, None)?;
     let profile = match profile::select(env, &upstream, pi_args) {
         Ok(profile) => profile,
@@ -171,8 +127,7 @@ fn record_launch(generation: &crate::model::Generation, path: &std::path::Path) 
     .map_err(|e| Error::new("benchmark", e.to_string()))
 }
 
-fn dispatch_official(env: &Env, args: &[OsString]) -> Result<Outcome> {
-    let pi_args = invocation_args(args);
+fn dispatch_official(env: &Env, pi_args: &[OsString]) -> Result<Outcome> {
     let upstream = resolve::resolve(env, None)?;
     let profile = match profile::select(env, &upstream, pi_args) {
         Ok(profile) => profile,
@@ -262,27 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn manager_operands() {
-        for items in [
-            &["uninstall", "npm:pkg"][..],
-            &["rollback", "--", "extra"],
-            &["setup", "--upstream=/explicit", "extra"],
-            &["status", "--upstream", "path"],
-            &["daily", "--agent-dir", "dir"],
-            &["shim", "uninstall", "extra"],
-            &["uninstall", "--agent-dir", "--unknown"],
-        ] {
-            let argv = args(items);
-            let Route::Manage(cmd) = route::classify(&argv) else {
-                panic!()
-            };
-            assert!(manager_options(&argv, cmd).is_err(), "{items:?}");
-        }
-    }
-
-    #[test]
-    fn dispatch_boundaries() {
-        assert!(invocation_args(&args(&["run"])).is_empty());
+    fn mismatched_registration_is_not_enrolled() {
         let tmp = tempfile::tempdir().unwrap();
         let (env, _, profile) = managed(tmp.path());
         write(
@@ -290,14 +225,6 @@ mod tests {
             &serde_json::to_vec(&serde_json::json!([{"id":profile.id}])).unwrap(),
         );
         assert!(!enrolled(&env, &profile));
-        assert_eq!(
-            manager_options(
-                &args(&["setup", "--agent-dir", "dir", "--upstream=/explicit"]),
-                Command::Setup
-            )
-            .unwrap(),
-            Some(PathBuf::from("/explicit"))
-        );
     }
 
     #[test]
@@ -330,7 +257,7 @@ mod tests {
         let root = tmp.path();
         let (env, upstream, _) = managed(root);
 
-        let outcome = dispatch(&env, &args(&["run", "--", "--version"])).unwrap();
+        let outcome = launch(&env, &args(&["--version"])).unwrap();
         assert_eq!(outcome, Outcome::Exit(42));
         assert_eq!(
             lines(&upstream.install_root.join("invocations")),
@@ -451,7 +378,7 @@ mod tests {
             fs::write(&adapter, b"// synthetic adapter\n").unwrap();
         }
 
-        let outcome = dispatch(&registered_env, &args(&["run", "--", "--version"])).unwrap();
+        let outcome = launch(&registered_env, &args(&["--version"])).unwrap();
         assert_eq!(outcome, Outcome::Exit(0));
         assert_eq!(
             lines(&generated_log),
@@ -481,12 +408,12 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
             serde_json::json!({"mode":"aot", "embedded":[], "artifact":artifact})
         );
-        assert!(dispatch(&registered_env, &args(&["run", "--", "--version"])).is_err());
+        assert!(launch(&registered_env, &args(&["--version"])).is_err());
         assert_eq!(fs::read(&report).unwrap(), bytes);
         fs::rename(&report, report.with_extension("old")).unwrap();
         write(&exclusions, br#"{"variant":"core-aot","entries":[]}"#);
         assert_eq!(
-            dispatch(&registered_env, &args(&["run", "--", "--version"])).unwrap(),
+            launch(&registered_env, &args(&["--version"])).unwrap(),
             Outcome::Exit(42)
         );
         assert!(!report.exists());

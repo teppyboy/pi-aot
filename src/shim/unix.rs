@@ -143,7 +143,11 @@ impl UserPath {
                 format!("Put {dir} first on PATH in your shell configuration."),
             ));
         };
-        let file = &startup.file;
+        // Edit what a link leads to, such as a dotfiles checkout, and keep the link.
+        let file = &fs::canonicalize(&startup.file)
+            .ok()
+            .filter(|_| startup.file.is_symlink())
+            .unwrap_or_else(|| startup.file.clone());
         let (line, block) = entry(startup.fish, dir);
         let manual = |why: String| {
             let reason = format!("{} {why}. Put this line at its end:", self.name(file));
@@ -270,7 +274,7 @@ impl UserPath {
                 "config.fish",
                 &["config.fish", "fish_variables"],
             ),
-            "sh" | "dash" => (home.clone(), ".profile", &[".profile"]),
+            "sh" | "dash" | "ash" | "ksh" | "mksh" => (home.clone(), ".profile", &[".profile"]),
             _ => return None,
         };
         dir.is_absolute().then(|| Startup {
@@ -691,7 +695,7 @@ mod tests {
             assert!(!c.recorded());
         };
         fs::write(c.file("real"), ORIGINAL).unwrap();
-        std::os::unix::fs::symlink(c.file("real"), &rc).unwrap();
+        std::os::unix::fs::symlink(c.file("missing"), &rc).unwrap();
         refused("symbolic link");
         fs::remove_file(&rc).unwrap();
         fs::hard_link(c.file("real"), &rc).unwrap();
@@ -708,6 +712,22 @@ mod tests {
         }
         assert_eq!(fs::read(&rc).unwrap(), ORIGINAL);
         assert_eq!(fs::read(c.file("real")).unwrap(), ORIGINAL);
+    }
+
+    #[test]
+    fn linked_startup_file_is_edited_in_place() {
+        let c = case("state");
+        let (rc, real) = (c.file(".bashrc"), c.file("dotfiles/bashrc"));
+        fs::create_dir(c.file("dotfiles")).unwrap();
+        fs::write(&real, ORIGINAL).unwrap();
+        std::os::unix::fs::symlink("dotfiles/bashrc", &rc).unwrap();
+        assert!(matches!(c.add().change, Added::Changed(_)));
+        assert!(rc.is_symlink() && fs::read(&real).unwrap().len() > ORIGINAL.len());
+        assert_eq!(c.terminal(&c.path()).0, c.bin.join("pi").to_str().unwrap());
+        assert_eq!(c.add(), ALREADY);
+        assert!(matches!(c.remove(), PathRemoved::Changed(_)));
+        assert!(rc.is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), ORIGINAL);
     }
 
     #[test]
@@ -794,6 +814,7 @@ mod tests {
         check("zsh", true, "~/.zshrc");
         check("fish", false, "~/.config/fish/config.fish");
         check("dash", false, "~/.profile");
+        check("ksh", true, "~/.profile");
         check("", false, "~/.profile");
         check("nu", false, "");
         fs::write(c.file(".profile"), "").unwrap();

@@ -67,6 +67,7 @@ sh() { return "$STATUS"; }
                                     ('bash', 'Darwin', '.bash_profile'),
                                     ('zsh', 'Darwin', '.zshrc'),
                                     ('fish', 'Linux', '.config/fish/config.fish'),
+                                    ('ksh', 'Linux', '.profile'),
                                     ('sh', 'Linux', '.profile')]:
             with self.subTest(shell=shell, system=system), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp) / "space ' $(false)"
@@ -95,6 +96,20 @@ sh() { return "$STATUS"; }
                     path = subprocess.check_output(['sh', '-c', '. "$1"; . "$1"; printf %s "$PATH"',
                                                     'sh', str(rc)], env=env, text=True)
                     self.assertEqual(path, f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
+                rc.unlink()
+                # A link into a dotfiles checkout is followed; a broken one is reported.
+                real = Path(tmp) / 'dotfiles'
+                rc.symlink_to(real)
+                for present in (False, True):
+                    if present:
+                        real.write_text('# mine')
+                    result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,
+                                            input=mocks + script, env=dict(env, STATUS='0'), check=True,
+                                            capture_output=True, text=True)
+                    self.assertEqual('manually' in result.stdout, not present)
+                    self.assertEqual(real.exists(), present)
+                self.assertTrue(rc.is_symlink())
+                self.assertIn('# mine\n# pi-aot PATH\n', real.read_text())
                 rc.unlink()
                 active = dict(env, STATUS='0', PATH=f'{home}/.local/opt/pi-aot/bin:{env["PATH"]}')
                 result = subprocess.run(['sh', '-s', '--', '--experimental'], cwd=ROOT,

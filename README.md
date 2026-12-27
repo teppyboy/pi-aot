@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/teppyboy/pi-aot/main/install/get.ps1 | iex
 
 The [Linux and macOS script](install/get.sh) adds `~/.local/opt/pi-aot/bin` to your shell profile. Open a new terminal before [setup](#profile-setup).
 
-The [Windows script](install/get.ps1) adds `%LOCALAPPDATA%\Programs\pi-aot\bin` to your user PATH and current PowerShell session. When no home or data directory is configured, Pi AOT uses `%LOCALAPPDATA%\pi-aot` for its state.
+The [Windows script](install/get.ps1) adds `%LOCALAPPDATA%\Programs\pi-aot\bin` to your user PATH and current PowerShell session. Terminals you open afterwards find it too. When no home or data directory is configured, Pi AOT uses `%LOCALAPPDATA%\pi-aot` for its state.
 
 <details>
 <summary>Install from local files</summary>
@@ -83,7 +83,7 @@ For a local install, add `PREFIX/bin` to PATH. Run `pi-aot setup --upstream <pat
 
 Use `pi-aot run -- <args>` to try the build without changing what `pi` runs. To make it the default, run `pi-aot shim install`, then open a new terminal.
 
-The command puts the shim directory first on your PATH. On Linux and macOS it adds a marked block to your shell startup file. On Windows it changes your user PATH. If it can't edit PATH safely, it prints the step to do yourself. If another `pi` would still run first, it names that file. Running it again changes nothing. On Linux x64, the shim starts the validated build directly if nothing has changed.
+The command puts the shim directory first on your PATH. On Linux and macOS it adds a marked block to your shell startup file. If that file is a link, it edits the file behind it. On Windows it changes your user PATH. If it can't edit PATH safely, it prints the step to do yourself. If another `pi` would still run first, it names that file. Running it again changes nothing. On Linux x64, the shim starts the validated build directly if nothing has changed.
 
 If you switch agent directories with `--agent-dir` or `PI_CODING_AGENT_DIR`, run setup once per directory. Until then, those profiles use official Pi.
 

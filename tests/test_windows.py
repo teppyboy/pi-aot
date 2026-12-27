@@ -150,7 +150,7 @@ class WindowsContractTests(unittest.TestCase):
         update = script[script.index('Pi AOT installation failed.'):]
         for token in ('[Microsoft.Win32.Registry]::CurrentUser', 'DoNotExpandEnvironmentNames',
                       "GetValueKind('Path')", "SetValue('Path', $updated, $kind)",
-                      '$env:Path = Add-BinPath'):
+                      '$env:Path = Add-BinPath', 'SendMessageTimeout'):
             self.assertIn(token, update)
         self.assertNotIn('SetEnvironmentVariable(', update)
         self.assertNotIn('LocalMachine', script)

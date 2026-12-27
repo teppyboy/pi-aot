@@ -87,15 +87,16 @@ esac'
         fish)
             rc=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish
             entry='fish_add_path "$HOME/.local/opt/pi-aot/bin"' ;;
-        sh|dash) rc=$HOME/.profile ;;
+        sh|dash|ash|ksh|mksh) rc=$HOME/.profile ;;
         *) printf 'Add %s/bin to PATH in your shell configuration.\n' "$prefix"; return ;;
     esac
     marker='# pi-aot PATH'
-    if [ -L "$rc" ] || { [ -e "$rc" ] && [ ! -f "$rc" ]; }; then
+    # Appending keeps a link to a dotfiles checkout intact. A broken link has nowhere to write.
+    if { [ -L "$rc" ] || [ -e "$rc" ]; } && { [ ! -f "$rc" ] || [ ! -w "$rc" ]; } ||
+        ! mkdir -p "${rc%/*}"; then
         printf 'Skipped %s. Add %s/bin to PATH manually.\n' "$rc" "$prefix"
         return
     fi
-    mkdir -p "${rc%/*}"
     if [ ! -f "$rc" ] || ! grep -Fqx "$marker" "$rc"; then
         printf '\n%s\n%s\n' "$marker" "$entry" >> "$rc"
         printf 'Added pi-aot to PATH in %s. Open a new terminal to use it.\n' "$rc"

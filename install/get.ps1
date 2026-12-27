@@ -59,9 +59,20 @@
             $updated = Add-BinPath $raw ($kind -eq 'ExpandString')
             if ($updated -cne $raw) {
                 $key.SetValue('Path', $updated, $kind)
-                if ((Add-BinPath $env:Path $false) -cne $env:Path) {
-                    Write-Host 'Added pi-aot to your user PATH. Sign out and back in to refresh other apps.'
+                $notice = 'Added pi-aot to your user PATH. Open a new terminal to use it elsewhere.'
+                try {
+                    # Tell Explorer, so that terminals it starts see the new PATH.
+                    $api = Add-Type -PassThru -Namespace PiAot -Name User32 -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+'@
+                    $result = [UIntPtr]::Zero
+                    # HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG
+                    [void]$api::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
+                } catch {
+                    $notice = 'Added pi-aot to your user PATH. Sign out and back in to refresh other apps.'
                 }
+                if ((Add-BinPath $env:Path $false) -cne $env:Path) { Write-Host $notice }
             }
         } finally {
             $key.Dispose()

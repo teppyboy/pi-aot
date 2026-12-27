@@ -533,8 +533,7 @@ class Harness:
         proc = subprocess.run([*args, *map(str, command)], cwd=self.s.work, capture_output=True,
                               env=self.s.env("a", **env), timeout=60)
         # Text mode would turn each carriage return into a new line.
-        proc.stdout, proc.stderr = proc.stdout.decode(), proc.stderr.decode()
-        return proc
+        return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode(), proc.stderr.decode())
 
     def setup(self, answer="y", **options):
         return self.terminal(self.launcher, "setup", "--upstream", self.s.wrapper,
@@ -627,8 +626,8 @@ class CacheContractTests(unittest.TestCase):
         with sandbox() as s:
             h = Harness(s)
             h.setup_ok()
-            env = dict(TERM="xterm", PI_AOT_TRACE="1", PI_AOT_TEST_PRIVATE_VALUE="secret-canary")
-            proc = s.run([str(h.launcher), "rebuild"], agent="a", **env)
+            proc = s.run([str(h.launcher), "rebuild"], agent="a", TERM="xterm", PI_AOT_TRACE="1",
+                         PI_AOT_TEST_PRIVATE_VALUE="secret-canary")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "")
             self.assertNotIn("\x1b", proc.stderr)
@@ -696,7 +695,7 @@ class CacheContractTests(unittest.TestCase):
                         shown = flat(self.assert_screen(proc.stdout, columns))
                         for text in ("Compiled build active", "3 extensions compiled in", "Nothing to do."):
                             self.assertIn(text, shown)
-            for env in (dict(TERM="dumb", LANG="C.UTF-8"), dict(TERM="xterm-256color", LC_ALL="C")):
+            for env in ({"TERM": "dumb", "LANG": "C.UTF-8"}, {"TERM": "xterm-256color", "LC_ALL": "C"}):
                 with self.subTest(env=env):
                     rebuilt = h.rebuild(size="45x24", **env).stdout
                     self.assert_build(rebuilt, "Build active", 3)

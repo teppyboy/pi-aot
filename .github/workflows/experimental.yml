@@ -111,7 +111,7 @@ jobs:
               if typo:
                   assert '--help' in result.stderr, result
               else:
-                  assert version in result.stdout, result
+                  assert (version if args == ['--version'] else 'Usage: pi-aot') in result.stdout, result
           print(target, digest)
         env:
           PYTHONPATH: .

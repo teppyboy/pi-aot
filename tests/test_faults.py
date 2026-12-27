@@ -228,6 +228,8 @@ class FaultsContractTests(unittest.TestCase):
         self.assertTrue(path.exists(), f"barrier {path} was not entered")
 
     def kill_group(self, proc):
+        if sys.platform == "win32":
+            self.skipTest("needs Unix process groups")
         with contextlib.suppress(ProcessLookupError):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         try:

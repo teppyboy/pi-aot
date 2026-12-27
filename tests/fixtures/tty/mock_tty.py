@@ -10,6 +10,9 @@ import sys
 import termios
 import time
 
+if sys.platform == "win32":
+    raise SystemExit("needs a Unix terminal")
+
 ESCAPE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 LINE = re.compile(rb"Run this test\? \[y/N\] ")
 # Wait for the choices: the question is drawn before them.

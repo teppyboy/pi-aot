@@ -289,9 +289,9 @@ async function rewrite(
   bindable: (specifier: string, kind: Kind) => Promise<boolean>,
 ): Promise<string> {
   const source = readFileSync(path, "utf8");
-  let token = "__piAotToken";
-  while (source.includes(token)) token += "_";
-  const names = { meta: `${token}Meta$`, require: `${token}Require$`, env: `${token}Env$`, import: `${token}Import$` };
+  let marker = "__piAotToken";
+  while (source.includes(marker)) marker += "_";
+  const names = { meta: `${marker}Meta$`, require: `${marker}Require$`, env: `${marker}Env$`, import: `${marker}Import$` };
   const file = JSON.stringify(path);
   const scope = `__piAotScope(${file}, ${transformed})`;
   const options = { target: "node", trimUnusedImports: loader === "ts" || loader === "tsx" };
@@ -328,7 +328,7 @@ async function rewrite(
     }
   }
 
-  const call = new RegExp(`(${token}(?:Import|Require)\\$)\\((?:("(?:[^"\\\\\\n]|\\\\.)*")(?=[,)]))?`, "g");
+  const call = new RegExp(`(${marker}(?:Import|Require)\\$)\\((?:("(?:[^"\\\\\\n]|\\\\.)*")(?=[,)]))?`, "g");
   const bound = new Map<string, string>();
   for (const [text, name, literal] of code.matchAll(call)) {
     if (!literal || bound.has(text)) continue;

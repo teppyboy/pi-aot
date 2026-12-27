@@ -412,7 +412,7 @@ class FaultsContractTests(unittest.TestCase):
             self.assertNotEqual(rebuild.returncode, 0)
             outcome, detail = build_result(rebuild.stderr)
             self.assertEqual(outcome, "Failed")
-            self.assertIn("compiler", detail.lower())
+            self.assertIn("does not match its checksum", detail)
             self.assertIn("pi-aot update-bun", detail)
             self.assertFalse(
                 marker.exists(), "tampered compiler ran during rebuild"

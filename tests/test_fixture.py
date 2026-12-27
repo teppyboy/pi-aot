@@ -3,7 +3,7 @@ import subprocess
 import time
 import unittest
 
-from support import PI_VERSION, sandbox
+from support import PI_VERSION, build_result, sandbox, screen
 
 
 class FixtureContractTests(unittest.TestCase):

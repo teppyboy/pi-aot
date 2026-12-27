@@ -696,7 +696,7 @@ class CacheContractTests(unittest.TestCase):
                         shown = flat(self.assert_screen(proc.stdout, columns))
                         for text in ("Compiled build active", "3 extensions compiled in", "Nothing to do."):
                             self.assertIn(text, shown)
-            for env in (dict(TERM="dumb", LANG="C.UTF-8"), dict(TERM="xterm-256color", LANG="C")):
+            for env in (dict(TERM="dumb", LANG="C.UTF-8"), dict(TERM="xterm-256color", LC_ALL="C")):
                 with self.subTest(env=env):
                     rebuilt = h.rebuild(size="45x24", **env).stdout
                     self.assert_build(rebuilt, "Build active", 3)

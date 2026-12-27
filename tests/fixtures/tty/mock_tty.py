@@ -8,6 +8,7 @@ import re
 import select
 import sys
 import termios
+import time
 
 ESCAPE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 LINE = re.compile(rb"Run this test\? \[y/N\] ")
@@ -50,7 +51,13 @@ while True:
     except OSError as exc:
         if exc.errno != errno.EIO:
             raise
-        break
+        # No terminal is open now. A redirected command may still open /dev/tty to ask.
+        done, code = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = code
+            break
+        time.sleep(0.02)
+        continue
     if not chunk:
         break
     out.extend(chunk)

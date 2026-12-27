@@ -537,7 +537,7 @@ mod tests {
     use super::*;
     use crate::model::{Candidate, Upstream, ValidationRecord, Verdict};
 
-    const AGENT: &str = r"\\?\C:\Users\sample\.pi\agent";
+    const AGENT: &str = r"\\?\C:\Homes\sample\.pi\agent";
     const REQUIRE: &str = "unsafe dynamic require: specifier must be a single string literal";
 
     fn entry(tail: &str, compiled: bool) -> Entry {
@@ -557,23 +557,23 @@ mod tests {
 
     fn healthy() -> Facts {
         let compiler = Compiler {
-            path: r"C:\Users\sample\AppData\Local\pi-aot\compilers\bun.exe".into(),
+            path: r"C:\Homes\sample\AppData\Local\pi-aot\compilers\bun.exe".into(),
             revision: "1.5.1-canary.1+f4d77acea".into(),
             digest: "ab".repeat(32),
         };
         Facts {
             windows: true,
-            home: r"\\?\C:\Users\sample".into(),
+            home: r"\\?\C:\Homes\sample".into(),
             profile: Profile {
                 id: "12".repeat(32),
                 agent_dir: AGENT.into(),
                 upstream: Upstream {
-                    install_root: r"C:\Users\sample\pi".into(),
-                    executable: r"C:\Users\sample\pi\bin\pi.cmd".into(),
-                    package_root: Some(r"C:\Users\sample\pi\package".into()),
+                    install_root: r"C:\Homes\sample\pi".into(),
+                    executable: r"C:\Homes\sample\pi\bin\pi.cmd".into(),
+                    package_root: Some(r"C:\Homes\sample\pi\package".into()),
                     version: "1.11.0".into(),
                 },
-                state_root: r"C:\Users\sample\AppData\Local\pi-aot\profiles\12".into(),
+                state_root: r"C:\Homes\sample\AppData\Local\pi-aot\profiles\12".into(),
             },
             other_agent: false,
             target: "windows x64 msvc".into(),
@@ -599,7 +599,7 @@ mod tests {
             hold_compiler: false,
             pending: "none",
             pending_bun: "none",
-            pending_file: r"C:\Users\sample\AppData\Local\pi-aot\profiles\12\pending.json".into(),
+            pending_file: r"C:\Homes\sample\AppData\Local\pi-aot\profiles\12\pending.json".into(),
         }
     }
 
@@ -737,12 +737,12 @@ Nothing to do. pi-aot status --verbose shows paths and digests
         for part in [
             REQUIRE,
             "automatic: a reason nobody mapped yet\n    with a second line\n",
-            r"C:\Users\sample\.pi\agent\npm\node_modules\pi-memory\index.ts",
+            r"C:\Homes\sample\.pi\agent\npm\node_modules\pi-memory\index.ts",
             &format!("  Build       {}\n", "cd".repeat(32)),
             &format!("  Profile ID  {}\n", "12".repeat(32)),
             "  Holds       build no, compiler no\n",
             &format!("  Digest      {}\n", "ab".repeat(32)),
-            "  Executable  C:\\Users\\sample\\pi\\bin\\pi.cmd\n",
+            "  Executable  C:\\Homes\\sample\\pi\\bin\\pi.cmd\n",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -853,7 +853,7 @@ Nothing to do. pi-aot status --verbose shows paths and digests
         facts.pending_bun = "verified";
         facts.other_agent = true;
         assert!(plain(&facts, false)
-            .contains("Run pi-aot rebuild --agent-dir \"C:\\Users\\sample\\.pi\\agent\" to "));
+            .contains("Run pi-aot rebuild --agent-dir \"C:\\Homes\\sample\\.pi\\agent\" to "));
     }
 
     #[test]

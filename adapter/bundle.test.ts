@@ -1,140 +1,194 @@
 import { expect, test } from "bun:test";
-import {
-  existsSync, readFileSync, renameSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundle } from "./bundle";
+import { bundle, cached, hostModules } from "./bundle";
 import type { Entry, Request } from "./model";
+import runtime from "./runtime.js.txt" with { type: "text" };
+
+// The project's native build flags, from src/compile.rs.
+const FLAGS = [
+  "--compile", "--aot", "--no-compile-function-source", "--aot-allow-code-from-disk",
+  "--no-compile-autoload-bunfig", "--no-compile-autoload-dotenv", "--compile-autoload-package-json",
+];
+const PI = "@earendil-works/pi-coding-agent";
+const TUI = "@earendil-works/pi-tui";
 
 function put(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
 }
 
-function makeEntry(id: string, source: string): Entry {
-  return {
-    id,
-    origin: "global",
-    source,
-    enabled: true,
-    dependencies: [],
-    assets: [],
-    bundle: null,
-    chunks: [],
+function pack(dir: string, manifest: object, files: Record<string, string>): void {
+  put(join(dir, "package.json"), JSON.stringify(manifest));
+  for (const [name, content] of Object.entries(files)) put(join(dir, name), content);
+}
+
+function setup() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-aot-bundle-")));
+  const packageRoot = join(root, "pi");
+  put(
+    join(packageRoot, "dist/core/extensions/virtual-modules.js"),
+    `export const VIRTUAL_MODULES = {\n    typebox: a,\n    "${PI}": b,\n    "${TUI}": c,\n};\n`,
+  );
+  const entries: Entry[] = [];
+  const extension = (name: string, source: string) => {
+    const file = join(root, name, "index.ts");
+    put(file, source);
+    entries.push({
+      id: name, origin: "global", source: file, enabled: true,
+      dependencies: [], assets: [], bundle: null, chunks: [],
+    });
+    return dirname(file);
+  };
+  const req: Request = {
+    schema: 1, op: "prepare", profileId: "test", agentDir: root, packageRoot,
+    stageDir: join(root, "stage"), bundleDir: join(root, "bundles"), bunPath: process.execPath,
+    entries, bundleKeys: {}, excluded: [], force: false,
+  };
+  return { root, req, entries, extension, hosts: hostModules(packageRoot) };
+}
+
+/** Compile the bundles as a Pi build would; each run prints every extension's result as JSON. */
+function compile(root: string, bundles: string[]): () => Record<string, any>[] {
+  const main = join(root, "main.ts");
+  const calls = bundles.map(path => `await (await import(${JSON.stringify(path)})).default()`);
+  put(main, `${runtime}
+const tui = { Text: class {} };
+globalThis.host = tui;
+__piAotInstall({ typebox: { Type: 1 }, "${PI}": {}, "${TUI}": tui }, async () => (file, options) => ({
+  esmResolve: name => Bun.resolveSync(name, __piAotDirname(file)),
+  import: async target => ({ ...(await import(target)), jiti: Object.keys(options.virtualModules).length }),
+}));
+console.log(JSON.stringify([${calls.join(", ")}]));
+`);
+  const binary = join(root, process.platform === "win32" ? "main.exe" : "main");
+  const env = { ...process.env, NODE_ENV: undefined };
+  const built = spawnSync(process.execPath, ["build", ...FLAGS, main, "--outfile", binary], { encoding: "utf8", env });
+  if (built.status !== 0) throw new Error(built.stderr);
+  return () => {
+    const result = spawnSync(binary, { encoding: "utf8", env });
+    if (result.status !== 0) throw new Error(result.stderr);
+    return JSON.parse(result.stdout);
   };
 }
 
-function sharedPackage(root: string, version: string): string {
-  put(
-    join(root, "package.json"),
-    JSON.stringify({ name: "shared", version, type: "module", main: "index.js" }),
-  );
-  const file = join(root, "index.js");
-  put(file, `export const shared = ${JSON.stringify(version)};\n`);
-  return file;
-}
-
-test("nested", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-aot-bundle-"));
+test("host modules come from the installed Pi", () => {
+  const { root, req, hosts } = setup();
   try {
-    const stageDir = join(root, "stage");
-    put(join(stageDir, "dist/index.js"), 'export const sdk = "staged-sdk";\n');
-    put(
-      join(stageDir, "dist/core/extensions/pi-ai-extension-view.js"),
-      'export const aiView = "staged-ai";\n',
-    );
+    expect([...hosts]).toEqual(["typebox", PI, TUI]);
+    put(join(req.packageRoot, "dist/core/extensions/virtual-modules.js"), "export const OTHER = {};");
+    expect(() => hostModules(req.packageRoot)).toThrow("unsupported Pi layout");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
-    const bundleDir = join(root, "bundles");
-    const extA = join(root, "agents/a/extensions/ext-a");
-    const extB = join(root, "agents/b/extensions/ext-b");
-    const sharedA = sharedPackage(join(extA, "node_modules/shared"), "1.0.0");
-    const sharedB = sharedPackage(join(extB, "node_modules/shared"), "2.0.0");
-    put(join(extA, "asset.txt"), "resource");
-    put(join(extA, "lazy.ts"), 'export const lazy = "lazy-ok";\n');
-    put(
-      join(extA, "index.ts"),
-      `${[
-        'import { shared } from "shared";',
-        'import * as sdkNew from "@earendil-works/pi-coding-agent";',
-        'import * as sdkLegacy from "@mariozechner/pi-coding-agent";',
-        'import * as aiNew from "@earendil-works/pi-ai";',
-        'import * as aiLegacy from "@mariozechner/pi-ai/compat";',
-        "export { shared };",
-        "export const sdkValues = [sdkNew.sdk, sdkLegacy.sdk];",
-        "export const aiValues = [aiNew.aiView, aiLegacy.aiView];",
-        'export const assetUrl = new URL("./asset.txt", import.meta.url).href;',
-        "export async function lazy() {",
-        '  const mod = await import("./lazy");',
-        "  return mod.lazy;",
-        "}",
-      ].join("\n")}\n`,
-    );
-    put(
-      join(extB, "index.ts"),
-      'import { shared } from "shared";\nexport { shared };\n',
-    );
+test("compiled extensions keep Node's module behaviour and their real location", async () => {
+  const { root, req, entries, extension, hosts } = setup();
+  try {
+    const ext = extension("one", `
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { helper } from "helper";
+import { counter } from "counter";
+import own from "./own";
+import type { Missing } from "./types";
+import { AlsoType, value } from "./types";
+import tui, { Text, Absent } from "${TUI}";
+import WebSocket from "ws";
+import esModule from "es-module";
+import data from "./data.json";
+export { AlsoType };
+class Loader { import(name: string) { return "method " + name; } }
+const code = async (run: () => unknown) => { try { return await run(); } catch (e: any) { return e.code; } };
+export default async () => {
+  const require = createRequire(import.meta.url);
+  const name = ["./asset", "txt"].join(".");
+  const file = require.resolve("./core.cjs");
+  delete require.cache[file];
+  return {
+    url: import.meta.url, dir: __dirname, text: "import(x) import.meta.url", value, data: data.a,
+    asset: existsSync(new URL(name, import.meta.url)), disk: require(file),
+    helper: helper(), counter: ++counter.n, own: ++own.n, method: new Loader().import("x"),
+    host: Text === globalThis.host.Text && tui.Text === Text, absent: Absent === undefined,
+    ws: WebSocket.npm, interop: typeof esModule, env: String(process.env.NODE_ENV),
+    computed: (await import(["./late", "ts"].join("."))).late,
+    peer: await code(async () => (await import("peer")).peer), required: await code(() => require("peer").peer),
+    lazy: (await import("./lazy")).lazy,
+  };
+};`);
+    extension("two", `
+import { counter } from "counter";
+import own from "../one/own";
+export default () => ({ counter: ++counter.n, own: ++own.n });`);
+    put(join(ext, "own.ts"), "export default { n: 0 };");
+    put(join(ext, "types.ts"), "export interface Missing {} export type AlsoType = 1; export const value = 7;");
+    put(join(ext, "data.json"), '{"a":1}');
+    put(join(ext, "asset.txt"), "asset");
+    put(join(ext, "core.cjs"), "module.exports = 'v1';");
+    put(join(ext, "late.ts"), "export const late: string = 'late';");
+    put(join(ext, "lazy.ts"), "export const lazy = import.meta.filename;");
+    const modules = join(root, "node_modules");
+    pack(join(modules, "counter"), { type: "module", main: "i.js" }, { "i.js": "export const counter = { n: 0 };" });
+    pack(join(modules, "ws"), { main: "i.js" }, { "i.js": "exports.npm = true;" });
+    pack(join(modules, "es-module"), { main: "i.js" }, {
+      "i.js": 'Object.defineProperty(exports, "__esModule", { value: true }); exports.default = () => {};',
+    });
+    pack(join(modules, "helper"), { exports: { bun: "./bun.js", node: "./i.cjs" } }, {
+      "bun.js": "throw new Error('not under Node');",
+      "i.cjs": `
+const load = name => { try { return require(name); } catch (e) { return e.code; } };
+let native; try { native = require("./missing.node"); } catch (e) { native = e.code; }
+exports.helper = () => ({ dir: __dirname, file: __filename, computed: load("./" + "b.cjs"), native, bare: require("path").sep });`,
+      "b.cjs": "module.exports = 'b';",
+    });
 
-    const a = makeEntry("entry-a", join(extA, "index.ts"));
-    const b = makeEntry("entry-b", join(extB, "index.ts"));
-    const req: Request = {
-      schema: 1,
-      op: "prepare",
-      profileId: "test",
-      agentDir: join(root, "agent"),
-      packageRoot: stageDir,
-      stageDir,
-      bundleDir,
-      bunPath: process.execPath,
-      entries: [a, b],
-      bundleKeys: { "entry-a": "key-a", "entry-b": "key-b" },
-      excluded: [],
-      force: false,
-    };
+    const bundled = await bundle(req, entries, hosts);
+    const run = compile(root, bundled.map(entry => entry.bundle));
+    const [one, two] = run();
+    const helper = join(modules, "helper");
+    expect(one).toEqual({
+      url: pathToFileURL(join(ext, "index.ts")).href, dir: ext, text: "import(x) import.meta.url", value: 7, data: 1,
+      asset: true, disk: "v1",
+      helper: { dir: helper, file: join(helper, "i.cjs"), computed: "b", native: "MODULE_NOT_FOUND", bare: require("path").sep },
+      counter: 1, own: 1, method: "method x", host: true, absent: true,
+      ws: true, interop: "function", env: "undefined", computed: "late",
+      peer: "ERR_MODULE_NOT_FOUND", required: "MODULE_NOT_FOUND", lazy: join(ext, "lazy.ts"),
+    });
+    // Node shares npm modules between extensions; Pi's loader gives each its own copy of its sources.
+    expect(two).toEqual({ counter: 2, own: 1 });
 
-    const firstA = await bundle(req, a);
-    const firstB = await bundle(req, b);
-    expect(firstA.bundle).not.toBeNull();
-    expect(firstB.bundle).not.toBeNull();
-    expect(firstA.bundle).not.toBe(firstB.bundle);
-    expect(resolve(firstA.bundle!)).toBe(firstA.bundle!);
-    expect(resolve(firstB.bundle!)).toBe(firstB.bundle!);
-    expect(existsSync(firstA.bundle!)).toBe(true);
-    expect(existsSync(firstB.bundle!)).toBe(true);
-    expect(firstA.dependencies).toContain(realpathSync(sharedA));
-    expect(firstA.dependencies).not.toContain(realpathSync(sharedB));
-    expect(firstB.dependencies).toContain(realpathSync(sharedB));
+    // Code read from disk follows later edits, and an optional peer can be installed after the build.
+    put(join(ext, "core.cjs"), "module.exports = 'v2';");
+    pack(join(modules, "peer"), { main: "i.js" }, { "i.js": "exports.peer = 'installed';" });
+    expect(run()[0]).toMatchObject({ disk: "v2", peer: "installed", required: "installed" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
-    const modA = await import(pathToFileURL(firstA.bundle!).href);
-    const modB = await import(pathToFileURL(firstB.bundle!).href);
-    expect(modA.shared).toBe("1.0.0");
-    expect(modB.shared).toBe("2.0.0");
-    expect(modA.sdkValues).toEqual(["staged-sdk", "staged-sdk"]);
-    expect(modA.aiValues).toEqual(["staged-ai", "staged-ai"]);
-    expect(modA.assetUrl).toBe(pathToFileURL(join(extA, "asset.txt")).href);
-    expect(firstA.chunks.length).toBeGreaterThan(0);
-    expect(await modA.lazy()).toBe("lazy-ok");
-    for (const chunk of firstA.chunks) expect(existsSync(chunk)).toBe(true);
-
-    const missingChunk = firstA.chunks[0]!;
-    unlinkSync(missingChunk);
-    const secondA = await bundle(req, firstA);
-    expect(existsSync(missingChunk)).toBe(true);
-    expect(secondA.chunks).toContain(missingChunk);
-    expect(existsSync(secondA.bundle!)).toBe(true);
-    const next = join(root, "new-stage");
-    renameSync(stageDir, next);
-    const rebuilt = await bundle({ ...req, stageDir: next }, a);
-    const js = [rebuilt.bundle!, ...rebuilt.chunks].map(p => readFileSync(p, "utf8")).join("");
-    expect(js).not.toContain(stageDir);
-    expect(js).toContain(next);
+test("cached bundles are reused only while intact and for the same inputs", async () => {
+  const { root, req, entries, extension, hosts } = setup();
+  try {
+    const ext = extension("one", 'export default () => import("./lazy");');
+    put(join(ext, "lazy.ts"), "export const lazy = 1;");
+    entries[0]!.dependencies = [join(ext, "lazy.ts")];
+    expect(cached(req, entries, hosts)).toBeNull();
+    const [built] = await bundle(req, entries, hosts);
+    expect(built!.chunks.length).toBeGreaterThan(0);
+    expect(cached(req, entries, hosts)).toEqual([built!]);
+    expect(cached({ ...req, force: true }, entries, hosts)).toBeNull();
+    expect(cached(req, entries, new Set([...hosts, "new-host"]))).toBeNull();
+    expect(cached({ ...req, bundleKeys: { one: "other" } }, entries, hosts)).toBeNull();
+    put(join(ext, "lazy.ts"), "export const lazy = 2;");
+    expect(cached(req, entries, hosts)).toBeNull();
+    const [rebuilt] = await bundle(req, entries, hosts);
+    expect(rebuilt!.chunks.map(path => readFileSync(path, "utf8")).join("")).toContain("lazy = 2");
+    unlinkSync(rebuilt!.chunks[0]!);
+    expect(cached(req, entries, hosts)).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -12,14 +12,12 @@ import {
 } from "node:fs";
 import {
   dirname,
-  extname,
   isAbsolute,
   join,
   relative,
   resolve,
 } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { bundle } from "./bundle";
+import { buildGraph, bundle, cached, hostModules } from "./bundle";
 import { discover } from "./discover";
 import {
   decode,
@@ -33,75 +31,10 @@ import {
 import { patch } from "./patch";
 import { stage, validatePiPackage } from "./stage";
 
-declare const Bun: {
-  resolveSync(specifier: string, parent: string): string;
-};
-
 const RESOURCE_LOADER_MARKER = "pi-aot resource origins v1";
-const SCRIPT_EXTENSIONS = new Set([
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".jsx",
-  ".ts",
-  ".mts",
-  ".cts",
-  ".tsx",
-]);
-const HOST_ALIASES = new Set([
-  "@earendil-works/pi-coding-agent",
-  "@mariozechner/pi-coding-agent",
-  "@earendil-works/pi-ai",
-  "@earendil-works/pi-ai/compat",
-  "@mariozechner/pi-ai",
-  "@mariozechner/pi-ai/compat",
-]);
-const REGEX_KEYWORDS = new Set([
-  "return",
-  "throw",
-  "case",
-  "delete",
-  "void",
-  "typeof",
-  "instanceof",
-  "in",
-  "of",
-  "yield",
-  "await",
-  "else",
-  "do",
-  "new",
-]);
-const DECLARATION_STOPS = new Set([
-  "import",
-  "export",
-  "const",
-  "let",
-  "var",
-  "function",
-  "class",
-  "return",
-]);
-
-interface Token {
-  kind: "id" | "string" | "number" | "punct" | "regex";
-  value: string;
-}
-
-interface TokenizeResult {
-  tokens: Token[];
-  ambiguousImportMetaUrl: string | null;
-}
-
-interface ModuleScan {
-  specifiers: string[];
-  assetSpecifiers: string[];
-  failure?: string;
-}
 
 interface GraphResult {
   dependencies: string[];
-  assets: string[];
   failure?: string;
 }
 
@@ -116,631 +49,48 @@ function compareStrings(left: string, right: string): number {
   return 0;
 }
 
-function isIdStart(char: string): boolean {
-  return /[A-Za-z_$]/.test(char) || char.charCodeAt(0) > 127;
-}
-
-function isIdPart(char: string): boolean {
-  return /[A-Za-z0-9_$]/.test(char) || char.charCodeAt(0) > 127;
-}
-
-function decodeEscapes(raw: string): string {
-  let out = "";
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index]!;
-    if (char !== "\\") {
-      out += char;
-      continue;
-    }
-    index += 1;
-    if (index >= raw.length) {
-      out += "\\";
-      break;
-    }
-    const escaped = raw[index]!;
-    switch (escaped) {
-      case "n":
-        out += "\n";
-        break;
-      case "r":
-        out += "\r";
-        break;
-      case "t":
-        out += "\t";
-        break;
-      case "b":
-        out += "\b";
-        break;
-      case "f":
-        out += "\f";
-        break;
-      case "v":
-        out += "\v";
-        break;
-      case "0":
-        out += "\0";
-        break;
-      case "x": {
-        const hex = raw.slice(index + 1, index + 3);
-        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-          out += String.fromCharCode(Number.parseInt(hex, 16));
-          index += 2;
-        } else {
-          out += "x";
-        }
-        break;
-      }
-      case "u": {
-        if (raw[index + 1] === "{") {
-          const end = raw.indexOf("}", index + 2);
-          const hex = end === -1 ? "" : raw.slice(index + 2, end);
-          if (end !== -1 && /^[0-9a-fA-F]+$/.test(hex)) {
-            try {
-              out += String.fromCodePoint(Number.parseInt(hex, 16));
-              index = end;
-            } catch {
-              out += "u";
-            }
-          } else {
-            out += "u";
-          }
-        } else {
-          const hex = raw.slice(index + 1, index + 5);
-          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-            out += String.fromCharCode(Number.parseInt(hex, 16));
-            index += 4;
-          } else {
-            out += "u";
-          }
-        }
-        break;
-      }
-      case "\r":
-        if (raw[index + 1] === "\n") index += 1;
-        break;
-      case "\n":
-        break;
-      default:
-        out += escaped;
-    }
-  }
-  return out;
-}
-
-function tokenize(source: string): TokenizeResult {
-  const tokens: Token[] = [];
-  let ambiguousImportMetaUrl: string | null = null;
-  const flag = (message: string) => {
-    if (!ambiguousImportMetaUrl) ambiguousImportMetaUrl = message;
-  };
-  const canStartRegex = (): boolean => {
-    const previous = tokens[tokens.length - 1];
-    if (!previous) return true;
-    if (previous.kind === "punct") {
-      return !(previous.value === ")" || previous.value === "]" || previous.value === ".");
-    }
-    if (previous.kind === "id") return REGEX_KEYWORDS.has(previous.value);
-    return false;
-  };
-
-  const scan = (start: number, stopAtTemplateBrace: boolean): number => {
-    let index = start;
-    let braceDepth = 0;
-    while (index < source.length) {
-      const char = source[index]!;
-      if (
-        char === " " ||
-        char === "\t" ||
-        char === "\r" ||
-        char === "\n" ||
-        char === "\f" ||
-        char === "\v" ||
-        char === "\uFEFF"
-      ) {
-        index += 1;
-        continue;
-      }
-      if (char === "/" && source[index + 1] === "/") {
-        index += 2;
-        while (index < source.length && source[index] !== "\n" && source[index] !== "\r") {
-          index += 1;
-        }
-        continue;
-      }
-      if (char === "/" && source[index + 1] === "*") {
-        index += 2;
-        while (
-          index < source.length &&
-          !(source[index] === "*" && source[index + 1] === "/")
-        ) {
-          index += 1;
-        }
-        index = index < source.length ? index + 2 : index;
-        continue;
-      }
-      if (char === "'" || char === '"') {
-        const quote = char;
-        let cursor = index + 1;
-        let raw = "";
-        let closed = false;
-        while (cursor < source.length) {
-          const current = source[cursor]!;
-          if (current === "\\") {
-            raw += current;
-            cursor += 1;
-            if (cursor < source.length) {
-              raw += source[cursor]!;
-              cursor += 1;
-            }
-            continue;
-          }
-          if (current === quote) {
-            closed = true;
-            cursor += 1;
-            break;
-          }
-          if (current === "\n" || current === "\r") break;
-          raw += current;
-          cursor += 1;
-        }
-        if (!closed) {
-          index = cursor;
-          continue;
-        }
-        if (raw.includes("import.meta.url")) {
-          flag("ambiguous resource rewrite: import.meta.url appears in a string literal");
-        }
-        tokens.push({ kind: "string", value: decodeEscapes(raw) });
-        index = cursor;
-        continue;
-      }
-      if (char === "`") {
-        let cursor = index + 1;
-        let hadExpression = false;
-        let raw = "";
-        while (cursor < source.length) {
-          const current = source[cursor]!;
-          if (current === "\\") {
-            raw += current;
-            cursor += 1;
-            if (cursor < source.length) {
-              raw += source[cursor]!;
-              cursor += 1;
-            }
-            continue;
-          }
-          if (current === "`") {
-            if (raw.includes("import.meta.url")) {
-              flag(
-                "ambiguous resource rewrite: import.meta.url appears in a template literal",
-              );
-            }
-            if (hadExpression) {
-              tokens.push({ kind: "punct", value: "`" });
-            } else {
-              tokens.push({ kind: "string", value: decodeEscapes(raw) });
-            }
-            cursor += 1;
-            break;
-          }
-          if (current === "$" && source[cursor + 1] === "{") {
-            if (raw.includes("import.meta.url")) {
-              flag(
-                "ambiguous resource rewrite: import.meta.url appears in a template literal",
-              );
-            }
-            raw = "";
-            const opening = !hadExpression;
-            if (opening) {
-              tokens.push({ kind: "punct", value: "`" });
-              hadExpression = true;
-            }
-            cursor = scan(cursor + 2, true);
-            raw = "";
-            continue;
-          }
-          raw += current;
-          cursor += 1;
-        }
-        index = cursor;
-        continue;
-      }
-      if (char === "/" && canStartRegex()) {
-        let cursor = index + 1;
-        let body = "";
-        let closed = false;
-        let inClass = false;
-        while (cursor < source.length) {
-          const current = source[cursor]!;
-          if (current === "\\") {
-            body += current;
-            cursor += 1;
-            if (cursor < source.length) {
-              body += source[cursor]!;
-              cursor += 1;
-            }
-            continue;
-          }
-          if (current === "\n" || current === "\r") break;
-          if (current === "[") inClass = true;
-          else if (current === "]") inClass = false;
-          else if (current === "/" && !inClass) {
-            closed = true;
-            cursor += 1;
-            break;
-          }
-          body += current;
-          cursor += 1;
-        }
-        if (closed) {
-          while (cursor < source.length && /[A-Za-z]/.test(source[cursor]!)) {
-            body += source[cursor]!;
-            cursor += 1;
-          }
-          if (body.includes("import.meta.url")) {
-            flag("ambiguous resource rewrite: import.meta.url appears in a regex literal");
-          }
-          tokens.push({ kind: "regex", value: body });
-          index = cursor;
-          continue;
-        }
-      }
-      if (isIdStart(char)) {
-        let cursor = index + 1;
-        while (cursor < source.length && isIdPart(source[cursor]!)) cursor += 1;
-        tokens.push({ kind: "id", value: source.slice(index, cursor) });
-        index = cursor;
-        continue;
-      }
-      if (/[0-9]/.test(char)) {
-        let cursor = index + 1;
-        while (cursor < source.length && /[0-9A-Za-z_.]/.test(source[cursor]!)) {
-          cursor += 1;
-        }
-        tokens.push({ kind: "number", value: source.slice(index, cursor) });
-        index = cursor;
-        continue;
-      }
-      if (char === "{" && stopAtTemplateBrace) {
-        braceDepth += 1;
-        tokens.push({ kind: "punct", value: "{" });
-        index += 1;
-        continue;
-      }
-      if (char === "}" && stopAtTemplateBrace) {
-        if (braceDepth === 0) {
-          tokens.push({ kind: "punct", value: "}" });
-          return index + 1;
-        }
-        braceDepth -= 1;
-        tokens.push({ kind: "punct", value: "}" });
-        index += 1;
-        continue;
-      }
-      tokens.push({ kind: "punct", value: char });
-      index += 1;
-    }
-    return index;
-  };
-
-  scan(0, false);
-  return { tokens, ambiguousImportMetaUrl };
-}
-
-function isPunct(token: Token | undefined, value: string): boolean {
-  return token?.kind === "punct" && token.value === value;
-}
-
-function isId(token: Token | undefined, value: string): boolean {
-  return token?.kind === "id" && token.value === value;
-}
-
-function isImportMetaUrlAt(tokens: Token[], start: number): boolean {
-  return (
-    isId(tokens[start], "import") &&
-    isPunct(tokens[start + 1], ".") &&
-    isId(tokens[start + 2], "meta") &&
-    isPunct(tokens[start + 3], ".") &&
-    isId(tokens[start + 4], "url")
-  );
-}
-
-function containsImportMetaUrl(tokens: Token[]): boolean {
-  for (let index = 0; index < tokens.length; index += 1) {
-    if (isImportMetaUrlAt(tokens, index)) return true;
-  }
-  return false;
-}
-
-function findMatchingParen(tokens: Token[], open: number): number {
-  let depth = 0;
-  for (let index = open; index < tokens.length; index += 1) {
-    if (isPunct(tokens[index], "(")) depth += 1;
-    else if (isPunct(tokens[index], ")")) {
-      depth -= 1;
-      if (depth === 0) return index;
-    }
-  }
-  return -1;
-}
-
-function findFromSpecifier(tokens: Token[], start: number): string | undefined {
-  let depth = 0;
-  for (let index = start; index < tokens.length && index < start + 256; index += 1) {
-    const token = tokens[index]!;
-    if (token.kind === "punct") {
-      if (token.value === ";") return undefined;
-      if (token.value === "=" && depth === 0) return undefined;
-      if (token.value === "{" || token.value === "(" || token.value === "[") {
-        depth += 1;
-        continue;
-      }
-      if (token.value === "}" || token.value === ")" || token.value === "]") {
-        if (depth === 0) return undefined;
-        depth -= 1;
-        continue;
-      }
-    }
-    if (depth === 0 && isId(token, "from")) {
-      const next = tokens[index + 1];
-      return next?.kind === "string" ? next.value : undefined;
-    }
-    if (depth === 0 && token.kind === "id" && index > start && DECLARATION_STOPS.has(token.value)) {
-      return undefined;
-    }
-    if (
-      depth === 0 &&
-      index === start &&
-      token.kind === "id" &&
-      new Set(["const", "let", "var", "function", "class", "default", "return"]).has(
-        token.value,
-      )
-    ) {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function scanModuleSource(source: string): ModuleScan {
-  const { tokens, ambiguousImportMetaUrl } = tokenize(source);
-  const specifiers: string[] = [];
-  const assetSpecifiers: string[] = [];
-  let failure = ambiguousImportMetaUrl ?? undefined;
-
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    const previous = tokens[index - 1];
-
-    if (isId(token, "new") && isId(tokens[index + 1], "URL") && isPunct(tokens[index + 2], "(")) {
-      const close = findMatchingParen(tokens, index + 2);
-      if (close !== -1) {
-        const inside = tokens.slice(index + 3, close);
-        if (containsImportMetaUrl(inside)) {
-          const normalized = inside.slice();
-          if (isPunct(normalized[normalized.length - 1], ",")) normalized.pop();
-          const matches =
-            normalized.length === 7 &&
-            normalized[0]?.kind === "string" &&
-            isPunct(normalized[1], ",") &&
-            isImportMetaUrlAt(normalized, 2);
-          if (matches) {
-            assetSpecifiers.push(normalized[0]!.value);
-          } else if (!failure) {
-            failure =
-              "ambiguous resource rewrite: unsupported new URL(..., import.meta.url) expression";
-          }
-        }
-      }
-    }
-
-    if (previous && isPunct(previous, ".")) continue;
-
-    if (isId(token, "import")) {
-      const next = tokens[index + 1];
-      if (isPunct(next, "(")) {
-        const first = tokens[index + 2];
-        const after = tokens[index + 3];
-        if (first?.kind === "string" && (isPunct(after, ")") || isPunct(after, ","))) {
-          specifiers.push(first.value);
-        } else if (!failure) {
-          failure = "unsafe dynamic import: specifier must be a single string literal";
-        }
-      } else if (isPunct(next, ".")) {
-        if (isId(tokens[index + 2], "meta")) {
-          const afterMeta = tokens[index + 3];
-          if (isPunct(afterMeta, ".") && isId(tokens[index + 4], "url")) {
-            // Recognized import.meta.url expression rewrite.
-          } else if (
-            isPunct(afterMeta, "[") &&
-            tokens[index + 4]?.kind === "string" &&
-            tokens[index + 4]!.value === "url"
-          ) {
-            failure ??= "ambiguous resource rewrite: computed import.meta.url access";
-          } else if (
-            isPunct(afterMeta, "?") &&
-            isPunct(tokens[index + 4], ".") &&
-            isId(tokens[index + 5], "url")
-          ) {
-            failure ??= "ambiguous resource rewrite: optional import.meta.url access";
-          }
-        }
-      } else if (next?.kind === "string") {
-        specifiers.push(next.value);
-      } else if (next?.kind === "id" || isPunct(next, "{") || isPunct(next, "*")) {
-        const specifier = findFromSpecifier(tokens, index + 1);
-        if (specifier !== undefined) specifiers.push(specifier);
-      }
-      continue;
-    }
-
-    if (isId(token, "export")) {
-      const next = tokens[index + 1];
-      const after = tokens[index + 2];
-      if (
-        isPunct(next, "*") ||
-        isPunct(next, "{") ||
-        (isId(next, "type") && (isPunct(after, "{") || isPunct(after, "*")))
-      ) {
-        const specifier = findFromSpecifier(tokens, index + 1);
-        if (specifier !== undefined) specifiers.push(specifier);
-      }
-      continue;
-    }
-
-    if (isId(token, "require") && isPunct(tokens[index + 1], "(")) {
-      const first = tokens[index + 2];
-      const after = tokens[index + 3];
-      if (first?.kind === "string" && isPunct(after, ")")) {
-        specifiers.push(first.value);
-      } else if (!failure) {
-        failure = "unsafe dynamic require: specifier must be a single string literal";
-      }
-    }
-  }
-
-  return { specifiers, assetSpecifiers, ...(failure ? { failure } : {}) };
-}
-
-function isScriptFile(path: string): boolean {
-  return SCRIPT_EXTENSIONS.has(extname(path).toLowerCase());
-}
-
-function resolveDependency(
-  specifier: string,
-  issuer: string,
-): { path?: string; error?: string } {
-  if (!specifier) return { error: `empty import specifier in ${issuer}` };
-  if (HOST_ALIASES.has(specifier)) return {};
-  if (specifier.startsWith("node:") || specifier.startsWith("bun:")) return {};
-  if (specifier.startsWith("http:") || specifier.startsWith("https:") || specifier.startsWith("data:")) {
-    return { error: `unsupported import specifier ${specifier} in ${issuer}` };
-  }
-  let target: string;
-  try {
-    if (specifier.startsWith("file:")) {
-      target = fileURLToPath(specifier);
-    } else if (isAbsolute(specifier)) {
-      target = specifier;
-    } else {
-      target = Bun.resolveSync(specifier, dirname(issuer));
-    }
-  } catch {
-    return { error: `cannot resolve ${specifier} from ${dirname(issuer)}` };
-  }
-  let canonical: string;
-  try {
-    canonical = realpathSync(target);
-  } catch {
-    return { error: `unreadable dependency ${specifier} from ${issuer}` };
-  }
-  let stats: ReturnType<typeof statSync>;
-  try {
-    stats = statSync(canonical);
-  } catch {
-    return { error: `unreadable dependency ${specifier} from ${issuer}` };
-  }
-  if (!stats.isFile()) {
-    return { error: `dependency is not a file ${specifier} from ${issuer}` };
-  }
-  return { path: canonical };
-}
-
-function resolveAsset(
-  literal: string,
-  issuer: string,
-): { path?: string; error?: string } {
-  let url: URL;
-  try {
-    url = new URL(literal, pathToFileURL(issuer));
-  } catch {
-    return { error: `ambiguous resource rewrite: invalid URL ${literal} in ${issuer}` };
-  }
-  if (url.protocol !== "file:") return {};
-  let target: string;
-  try {
-    target = resolve(fileURLToPath(url));
-  } catch {
-    return { error: `cannot resolve asset ${literal} from ${issuer}` };
-  }
-  let stats: ReturnType<typeof statSync>;
-  try {
-    stats = statSync(target);
-  } catch {
-    return { error: `cannot resolve asset ${literal} from ${issuer}` };
-  }
-  if (!stats.isFile()) {
-    return { error: `asset is not a file ${literal} from ${issuer}` };
-  }
-  return { path: target };
-}
-
-function inspectEntryGraph(source: string): GraphResult {
-  const dependencies = new Set<string>();
-  const assets = new Set<string>();
-  if (!isAbsolute(source)) {
-    return { dependencies: [], assets: [], failure: "entry source must be absolute" };
-  }
-  let rootCanonical: string;
+/** The file jiti loads for an entry. Pi may dispatch a package directory; accept only an unambiguous index. */
+function entryFile(source: string): { file: string; dependencies: string[]; failure?: string } {
+  const entry = { file: source, dependencies: [] };
   try {
     const stats = statSync(source);
-    if (!stats.isFile()) {
-      return { dependencies: [], assets: [], failure: `entry source is not a file ${source}` };
+    if (stats.isFile()) return entry;
+    if (!stats.isDirectory()) return { ...entry, failure: `entry source is not a file ${source}` };
+    const dir = realpathSync(source);
+    const manifest = join(dir, "package.json");
+    const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+    const indexes = readdirSync(dir).filter(name => /^index(?:\.|$)/i.test(name));
+    const index = join(dir, "index.ts");
+    const parent = dirname(dir);
+    const sibling = readdirSync(parent).some(name =>
+      join(parent, name).toLowerCase().startsWith(dir.toLowerCase() + "."),
+    );
+    if (
+      !pkg || typeof pkg !== "object" || Array.isArray(pkg) ||
+      "main" in pkg || "exports" in pkg || "module" in pkg || sibling ||
+      indexes.length !== 1 || indexes[0] !== "index.ts" || !lstatSync(index).isFile()
+    ) {
+      return { ...entry, failure: `ambiguous directory entry ${source}` };
     }
-    rootCanonical = realpathSync(source);
+    return { file: index, dependencies: [manifest, index] };
   } catch {
-    return { dependencies: [], assets: [], failure: `missing entry source ${source}` };
+    return { ...entry, failure: `missing entry source ${source}` };
   }
+}
 
-  const queue: string[] = [rootCanonical];
-  const visited = new Set<string>([rootCanonical]);
-  let failure: string | undefined;
-
-  while (queue.length > 0 && !failure) {
-    const current = queue.shift()!;
-    let text: string;
-    try {
-      text = readFileSync(current, "utf8");
-    } catch {
-      failure = `unreadable source ${current}`;
-      break;
-    }
-    const scanned = scanModuleSource(text);
-    if (scanned.failure) {
-      failure = scanned.failure;
-      break;
-    }
-    for (const specifier of scanned.specifiers) {
-      const resolved = resolveDependency(specifier, current);
-      if (resolved.error) {
-        failure = resolved.error;
-        break;
-      }
-      if (!resolved.path) continue;
-      const canonical = resolved.path;
-      if (canonical === rootCanonical) continue;
-      dependencies.add(canonical);
-      if (!visited.has(canonical) && isScriptFile(canonical)) {
-        visited.add(canonical);
-        queue.push(canonical);
-      }
-    }
-    if (failure) break;
-    for (const specifier of scanned.assetSpecifiers) {
-      const resolved = resolveAsset(specifier, current);
-      if (resolved.error) {
-        failure = resolved.error;
-        break;
-      }
-      if (resolved.path) assets.add(resolved.path);
-    }
+async function inspectEntryGraph(source: string, hosts: Set<string>): Promise<GraphResult> {
+  const { file, dependencies, failure } = entryFile(source);
+  if (failure) return { dependencies, failure };
+  try {
+    // A failed graph still reports the files it reached, so that repairing one retries the entry.
+    const graph = await buildGraph([file], hosts);
+    return {
+      dependencies: [...new Set([...graph.dependencies, ...dependencies])].sort(compareStrings),
+      ...(graph.failure ? { failure: graph.failure } : {}),
+    };
+  } catch (error) {
+    return { dependencies, failure: reasonOf(error) };
   }
-
-  return {
-    dependencies: [...dependencies].sort(compareStrings),
-    assets: [...assets].sort(compareStrings),
-    ...(failure ? { failure } : {}),
-  };
 }
 
 function findPackageRoot(path: string): string | undefined {
@@ -765,6 +115,7 @@ function collectWatchPaths(req: Request, entries: Entry[]): string[] {
   const add = (path: string) => paths.add(resolve(path));
   for (const entry of entries) {
     add(entry.source);
+    if (safeLstat(entry.source)?.isDirectory()) add(dirname(realpathSync(entry.source)));
     for (const dependency of entry.dependencies) add(dependency);
     for (const asset of entry.assets) add(asset);
     const packageRoot = findPackageRoot(entry.source);
@@ -961,14 +312,15 @@ function verifyBundleOutputs(req: Request, entry: Entry): void {
 
 async function inspectRequest(req: Request): Promise<Reply> {
   const discovered = await discover(req);
+  const hosts = discovered.length ? hostModules(req.packageRoot) : new Set<string>();
   const failures: Failure[] = [];
   const entries: Entry[] = [];
   for (const found of discovered) {
-    const graph = inspectEntryGraph(found.source);
+    const graph = await inspectEntryGraph(found.source, hosts);
     const entry: Entry = {
       ...found,
       dependencies: graph.dependencies,
-      assets: graph.assets,
+      assets: [],
       bundle: null,
       chunks: [],
     };
@@ -991,49 +343,34 @@ async function inspectRequest(req: Request): Promise<Reply> {
 async function prepareRequest(req: Request): Promise<Reply> {
   const failures: Failure[] = [];
   const excluded = new Set(req.excluded);
-  const graphs = new Map<string, GraphResult>();
-  const finalEntries: Entry[] = [];
+  const hosts = req.entries.length ? hostModules(req.packageRoot) : new Set<string>();
+  const finalEntries: Entry[] = req.entries.map(input => ({
+    ...input,
+    dependencies: [],
+    assets: [],
+    bundle: null,
+    chunks: [],
+  }));
 
-  for (const input of req.entries) {
-    const graph = inspectEntryGraph(input.source);
-    graphs.set(input.id, graph);
-    finalEntries.push({
-      ...input,
-      dependencies: graph.dependencies,
-      assets: graph.assets,
-      bundle: null,
-      chunks: [],
-    });
-  }
-
-  const eligible = new Set<string>();
+  let eligible = finalEntries.filter(entry => {
+    const reason = excluded.has(entry.id) ? "explicitly excluded by request"
+      : !entry.enabled ? "disabled entry"
+      : entry.origin !== "global" ? `origin ${entry.origin} is not global`
+      : undefined;
+    if (reason) failures.push({ entryId: entry.id, phase: "exclude", reason });
+    return !reason;
+  });
+  const asFiles = (entries: Entry[]) =>
+    entries.map(entry => ({ ...entry, source: entryFile(entry.source).file }));
+  let bundled = cached(req, asFiles(eligible), hosts);
   for (const entry of finalEntries) {
-    const graph = graphs.get(entry.id)!;
-    if (excluded.has(entry.id)) {
-      failures.push({
-        entryId: entry.id,
-        phase: "exclude",
-        reason: "explicitly excluded by request",
-      });
-      continue;
-    }
-    if (!entry.enabled) {
-      failures.push({ entryId: entry.id, phase: "exclude", reason: "disabled entry" });
-      continue;
-    }
-    if (entry.origin !== "global") {
-      failures.push({
-        entryId: entry.id,
-        phase: "exclude",
-        reason: `origin ${entry.origin} is not global`,
-      });
-      continue;
-    }
-    if (graph.failure) {
+    if (bundled && eligible.includes(entry)) continue;
+    const graph = await inspectEntryGraph(entry.source, hosts);
+    entry.dependencies = graph.dependencies;
+    if (graph.failure && eligible.includes(entry)) {
       failures.push({ entryId: entry.id, phase: "inspect", reason: graph.failure });
-      continue;
+      eligible = eligible.filter(other => other !== entry);
     }
-    eligible.add(entry.id);
   }
   for (const id of req.excluded) {
     if (!finalEntries.some((entry) => entry.id === id)) {
@@ -1060,26 +397,16 @@ async function prepareRequest(req: Request): Promise<Reply> {
     };
   }
 
-  for (let index = 0; index < finalEntries.length; index += 1) {
-    const entry = finalEntries[index]!;
-    if (!eligible.has(entry.id)) continue;
-    try {
-      const result = await bundle(req, entry);
-      verifyBundleOutputs(req, result);
-      const dependencies = [
-        ...new Set([...entry.dependencies, ...result.dependencies]),
-      ].sort(compareStrings);
-      finalEntries[index] = {
-        ...entry,
-        bundle: result.bundle,
-        chunks: result.chunks,
-        dependencies,
-        assets: entry.assets,
-      };
-    } catch (error) {
-      failures.push({ entryId: entry.id, phase: "bundle", reason: reasonOf(error) });
-      finalEntries[index] = { ...entry, bundle: null, chunks: [] };
-    }
+  try {
+    if (eligible.length) bundled ??= await bundle(req, asFiles(eligible), hosts);
+    eligible.forEach((entry, index) => {
+      Object.assign(entry, bundled![index]);
+      verifyBundleOutputs(req, entry);
+    });
+  } catch (error) {
+    // Each graph built alone, so no single extension can be blamed.
+    for (const entry of eligible) Object.assign(entry, { bundle: null, chunks: [] });
+    failures.push({ entryId: null, phase: "bundle", reason: reasonOf(error) });
   }
 
   const stageRoot = resolve(req.stageDir);

@@ -1,5 +1,6 @@
 import { isAbsolute, win32 } from "node:path";
 import type { Entry } from "./model";
+import runtime from "./runtime.js.txt" with { type: "text" };
 
 const MARKER = "pi-aot patch v1";
 
@@ -52,6 +53,7 @@ function dispatchTable(entries: Entry[], windows: boolean): string {
 function replacements(table: string, windows: boolean): { anchor: string; replacement: string }[] {
   const injected = `/* ${MARKER} */
 ${windows ? 'import { win32 as __piAotWin32 } from "node:path";' : ""}
+${runtime}
 ${table}
 function __piAotOrigin(origins, extensionPath) {
     if (!origins)
@@ -72,14 +74,15 @@ function __piAotOrigin(origins, extensionPath) {
 function __piAotEmbeddedFactory(extensionPath, origin) {
     if (origin !== "global")
         return undefined;
-    const loader = __piAotEmbedded.get(${windows ? "__piAotWin32.toNamespacedPath(extensionPath)" : "extensionPath"});
-    return loader ? loader() : undefined;
+    return __piAotEmbedded.get(${windows ? "__piAotWin32.toNamespacedPath(extensionPath)" : "extensionPath"});
 }
 async function loadExtensionModule(extensionPath, cacheToken, origin) {
     const embedded = __piAotEmbeddedFactory(extensionPath, origin);
     if (embedded) {
-        const module = await embedded;
-        const factory = module.default;
+        if (!globalThis.__piAotScope)
+            __piAotInstall(await getVirtualModules(), getCreateJiti);
+        const exported = (await embedded()).default;
+        const factory = typeof exported === "function" ? exported : exported?.default;
         if (typeof factory !== "function") {
             return undefined;
         }
@@ -149,6 +152,9 @@ function count(haystack: string, needle: string): number {
 export function patch(loader: string, entries: Entry[], platform = process.platform): string {
   if (loader.includes(MARKER)) {
     throw new Error(`pi-aot patch: loader is already patched (${MARKER})`);
+  }
+  for (const helper of ["function getVirtualModules() {", "function getCreateJiti() {"]) {
+    if (count(loader, helper) !== 1) throw new Error(`pi-aot patch: anchor missing: ${helper}`);
   }
   const windows = platform === "win32";
   const edits = replacements(dispatchTable(entries, windows), windows);

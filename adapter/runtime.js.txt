@@ -1,0 +1,59 @@
+// Embedded extension code runs from the executable. This gives each bundled file the
+// location, require() and import() it has when Pi loads it from disk.
+import { createRequire as __piAotCreateRequire } from "node:module";
+import { dirname as __piAotDirname, isAbsolute as __piAotAbsolute } from "node:path";
+import { pathToFileURL as __piAotFileURL } from "node:url";
+function __piAotInstall(virtualModules, getCreateJiti) {
+    const hosts = new Map();
+    const host = name => {
+        if (!hosts.has(name)) {
+            // Match jiti's interop: a missing named export is undefined, a missing default is the module.
+            const module = virtualModules[name];
+            const view = Object.defineProperty({}, "__esModule", { value: true });
+            for (const key of new Set(["default", ...Object.keys(module)])) {
+                Object.defineProperty(view, key, { enumerable: true, get: () => key in module ? module[key] : module });
+            }
+            hosts.set(name, view);
+        }
+        return hosts.get(name);
+    };
+    const scopes = new Map();
+    const imports = new Map();
+    const create = (file, transformed) => {
+        const native = __piAotCreateRequire(file);
+        const directory = __piAotDirname(file);
+        const isHost = name => typeof name === "string" && Object.hasOwn(virtualModules, name);
+        const resolve = name => {
+            const path = String(name);
+            if (path.startsWith("file:")) return path;
+            const target = Bun.resolveSync(path, directory);
+            return __piAotAbsolute(target) ? __piAotFileURL(target).href : target;
+        };
+        const load = async name => {
+            if (isHost(name)) return host(name);
+            if (!transformed) return import(resolve(name));
+            const jiti = (await getCreateJiti())(file, { moduleCache: false, virtualModules, tryNative: false });
+            const target = jiti.esmResolve(String(name));
+            if (!imports.has(target)) {
+                const pending = jiti.import(target);
+                imports.set(target, pending);
+                pending.catch(() => imports.delete(target));
+            }
+            return imports.get(target);
+        };
+        return {
+            env: process.env,
+            meta: { url: __piAotFileURL(file).href, filename: file, dirname: directory, main: false, resolve },
+            require: Object.assign(name => isHost(name) ? host(name) : native(name), {
+                resolve: native.resolve, cache: native.cache, extensions: native.extensions, main: native.main,
+            }),
+            import: load,
+        };
+    };
+    const scope = (file, transformed) => {
+        if (!scopes.has(file)) scopes.set(file, create(file, transformed));
+        return scopes.get(file);
+    };
+    scope.host = host;
+    Object.defineProperty(globalThis, "__piAotScope", { value: scope });
+}

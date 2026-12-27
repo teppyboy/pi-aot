@@ -35,6 +35,8 @@ const extensionCache = new Map();
 function isCurrentCacheToken(cacheToken) {
     return cacheToken !== undefined && extensionCacheCwd === cacheToken.cwd && extensionCacheGeneration === cacheToken.generation;
 }
+async function getVirtualModules() { return {}; }
+async function getCreateJiti() { throw new Error("no jiti"); }
 async function loadExtensionModule(extensionPath, cacheToken) {
     if (cacheToken && extensionCache.has(extensionPath)) return extensionCache.get(extensionPath);
     __jitiCalls.push(extensionPath);

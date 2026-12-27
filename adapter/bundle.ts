@@ -1,12 +1,10 @@
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -17,97 +15,76 @@ import {
   relative,
   resolve,
 } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Entry, Request } from "./model";
 
-const ALIASES: Record<string, string> = {
-  "@earendil-works/pi-coding-agent": "dist/index.js",
-  "@mariozechner/pi-coding-agent": "dist/index.js",
-  "@earendil-works/pi-ai": "dist/core/extensions/pi-ai-extension-view.js",
-  "@earendil-works/pi-ai/compat": "dist/core/extensions/pi-ai-extension-view.js",
-  "@mariozechner/pi-ai": "dist/core/extensions/pi-ai-extension-view.js",
-  "@mariozechner/pi-ai/compat": "dist/core/extensions/pi-ai-extension-view.js",
-};
+type Kind = "import-statement" | "dynamic-import" | "require-call";
+type Loader = "js" | "ts" | "jsx" | "tsx";
 
 interface ResolveArgs {
   path: string;
-  resolveDir?: string;
-  importer?: string;
-}
-
-interface LoadArgs {
-  path: string;
-}
-
-type ResolveResult = { path: string; external?: boolean } | undefined | void;
-
-interface BuildPlugin {
-  name: string;
-  setup(build: {
-    onResolve(
-      options: { filter: RegExp },
-      callback: (args: ResolveArgs) => ResolveResult,
-    ): void;
-    onLoad(
-      options: { filter: RegExp },
-      callback: (
-        args: LoadArgs,
-      ) => { contents: string; loader: "js" | "ts" | "jsx" | "tsx" } | undefined | void,
-    ): void;
-  }): void;
-}
-
-interface BuildOutput {
+  importer: string;
   kind: string;
-  path: string;
+  pluginData?: unknown;
+}
+
+interface PluginBuild {
+  resolve(
+    specifier: string,
+    options: { kind: string; importer: string; resolveDir: string; pluginData: unknown },
+  ): Promise<{ errors: unknown[]; path: string; external: boolean }>;
+  onResolve(
+    options: { filter: RegExp },
+    callback: (args: ResolveArgs) => unknown,
+  ): void;
+  onLoad(
+    options: { filter: RegExp; namespace?: string },
+    callback: (args: { path: string }) => unknown,
+  ): void;
 }
 
 interface BuildResult {
   success: boolean;
   logs: unknown[];
-  outputs: BuildOutput[];
-}
-
-interface BuildOptions {
-  entrypoints: string[];
-  target: "bun";
-  packages: "external";
-  splitting: boolean;
-  minify: { restructure: boolean };
-  outdir: string;
-  plugins: BuildPlugin[];
+  metafile?: { outputs: Record<string, { imports: { path: string }[] }> };
 }
 
 declare const Bun: {
-  build(options: BuildOptions): Promise<BuildResult>;
+  build(options: Record<string, unknown>): Promise<BuildResult>;
   resolveSync(specifier: string, parent: string): string;
+  Transpiler: new (options: Record<string, unknown>) => {
+    transformSync(source: string): string;
+    scan(source: string): { exports: string[] };
+    scanImports(source: string): { path: string }[];
+  };
 };
+
+/** The modules Pi serves to extensions, read from the installed Pi so a new release cannot drift. */
+export function hostModules(packageRoot: string): Set<string> {
+  const path = join(packageRoot, "dist/core/extensions/virtual-modules.js");
+  const table = /VIRTUAL_MODULES\s*=\s*\{([^}]*)\}/.exec(readFileSync(path, "utf8"))?.[1] ?? "";
+  const names = [...table.matchAll(/^\s*(?:"([^"]+)"|([\w$]+))\s*:/gm)].map(match => match[1] ?? match[2]!);
+  if (!names.includes("@earendil-works/pi-coding-agent")) {
+    throw new Error(`unsupported Pi layout: no extension modules in ${path}`);
+  }
+  return new Set(names);
+}
 
 interface FileRecord {
   path: string;
   sha256: string;
 }
 
+export interface Bundled {
+  bundle: string;
+  chunks: string[];
+  dependencies: string[];
+}
+
 interface Manifest {
-  schema: 1;
-  entryId: string;
+  schema: 2;
   key: string;
-  source: string;
-  bundle: FileRecord;
-  chunks: FileRecord[];
-  dependencies: FileRecord[];
-}
-
-function attributedError(entryId: string, reason: string): Error {
-  return new Error(`bundle ${entryId}: ${reason}`);
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  entries: Bundled[];
+  files: FileRecord[];
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -119,91 +96,31 @@ function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function isFileRecord(value: unknown): value is FileRecord {
-  return (
-    isObject(value) &&
-    typeof value.path === "string" &&
-    typeof value.sha256 === "string" &&
-    value.sha256.length === 64
-  );
+function cacheFor(req: Request, entries: Entry[], hosts: Set<string>) {
+  const inputs = entries.map(entry => [entry.id, entry.source, req.bundleKeys[entry.id] || sha256File(entry.source)]);
+  const key = JSON.stringify([inputs, [...hosts]]);
+  return { key, cacheDir: join(resolve(req.bundleDir), createHash("sha256").update(key).digest("hex")) };
 }
 
-function entryKey(req: Request, e: Entry): string {
-  const provided = req.bundleKeys[e.id];
-  if (typeof provided === "string" && provided.length > 0) return provided;
-  return createHash("sha256")
-    .update(e.id)
-    .update("\0")
-    .update(e.source)
-    .update("\0")
-    .update(readFileSync(e.source))
-    .digest("hex");
-}
-
-function loadHit(
-  cacheDir: string,
-  e: Entry,
-  key: string,
-): Manifest | null {
-  const manifestPath = join(cacheDir, ".manifest.json");
-  if (!existsSync(manifestPath)) return null;
-  let parsed: unknown;
+/** Bundles built earlier from exactly these inputs, if every file is still intact. */
+export function cached(req: Request, entries: Entry[], hosts: Set<string>): Bundled[] | null {
+  if (req.force) return null;
   try {
-    parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const { key, cacheDir } = cacheFor(req, entries, hosts);
+    const manifest: Manifest = JSON.parse(readFileSync(join(cacheDir, ".manifest.json"), "utf8"));
+    if (manifest.schema !== 2 || manifest.key !== key) return null;
+    const known = new Set(manifest.files.map(file => file.path));
+    for (const { bundle, chunks, dependencies } of manifest.entries) {
+      if (![bundle, ...chunks].every(path => isInside(cacheDir, path))) return null;
+      if (![bundle, ...chunks, ...dependencies].every(path => known.has(path))) return null;
+    }
+    return manifest.files.every(file => sha256File(file.path) === file.sha256) ? manifest.entries : null;
   } catch {
     return null;
   }
-  if (!isObject(parsed)) return null;
-  if (
-    parsed.schema !== 1 ||
-    parsed.entryId !== e.id ||
-    parsed.key !== key ||
-    parsed.source !== e.source ||
-    !isFileRecord(parsed.bundle) ||
-    !Array.isArray(parsed.chunks) ||
-    !Array.isArray(parsed.dependencies)
-  ) {
-    return null;
-  }
-  if (!isAbsolute(parsed.bundle.path) || !isInside(cacheDir, parsed.bundle.path)) {
-    return null;
-  }
-  const chunks: FileRecord[] = [];
-  for (const chunk of parsed.chunks) {
-    if (
-      !isFileRecord(chunk) ||
-      !isAbsolute(chunk.path) ||
-      !isInside(cacheDir, chunk.path)
-    ) {
-      return null;
-    }
-    chunks.push(chunk);
-  }
-  const dependencies: FileRecord[] = [];
-  for (const dependency of parsed.dependencies) {
-    if (!isFileRecord(dependency) || !isAbsolute(dependency.path)) return null;
-    dependencies.push(dependency);
-  }
-  for (const record of [parsed.bundle, ...chunks, ...dependencies]) {
-    if (!existsSync(record.path)) return null;
-    try {
-      if (sha256File(record.path) !== record.sha256) return null;
-    } catch {
-      return null;
-    }
-  }
-  return {
-    schema: 1,
-    entryId: e.id,
-    key,
-    source: e.source,
-    bundle: parsed.bundle,
-    chunks,
-    dependencies,
-  };
 }
 
-function loaderFor(path: string): "js" | "ts" | "jsx" | "tsx" {
+function loaderFor(path: string): Loader {
   const ext = extname(path).toLowerCase();
   if (ext === ".tsx") return "tsx";
   if (ext === ".jsx") return "jsx";
@@ -211,207 +128,258 @@ function loaderFor(path: string): "js" | "ts" | "jsx" | "tsx" {
   return "js";
 }
 
-export async function bundle(req: Request, e: Entry): Promise<Entry> {
-  let staging: string | null = null;
+const SCRIPT = /\.[cm]?[jt]sx?$/i;
+// Files Pi's loader transforms carry this suffix. It makes Bun apply jiti's default-import interop
+// and, as under Pi, gives each extension its own copy; files Node loads itself are shared.
+const MARK = /#jiti\d+(?:\.mjs)?$/;
+const unmark = (path: string) => path.replace(MARK, "");
+const ENTRY = "pi-aot-extension-";
+
+function isNodeBuiltin(specifier: string): boolean {
+  if (specifier.startsWith("node:")) return true;
+  if (/^[./]/.test(specifier) || isAbsolute(specifier)) return false;
   try {
-    if (!isAbsolute(e.source)) {
-      throw attributedError(e.id, "entry source must be absolute");
-    }
-    let sourceStats: ReturnType<typeof statSync>;
-    try {
-      sourceStats = statSync(e.source);
-    } catch {
-      throw attributedError(e.id, `missing source ${e.source}`);
-    }
-    if (!sourceStats.isFile()) {
-      throw attributedError(e.id, `source is not a file ${e.source}`);
-    }
-    if (!isAbsolute(req.stageDir) || !existsSync(req.stageDir)) {
-      throw attributedError(e.id, "staged package root is missing");
-    }
-    let stageRoot: string;
-    try {
-      stageRoot = realpathSync(req.stageDir);
-    } catch {
-      throw attributedError(e.id, "staged package root is unreadable");
-    }
-    if (!statSync(stageRoot).isDirectory()) {
-      throw attributedError(e.id, "staged package root is not a directory");
-    }
-    if (!isAbsolute(req.bundleDir)) {
-      throw attributedError(e.id, "bundle directory must be absolute");
-    }
-    const bundleRoot = resolve(req.bundleDir);
-    mkdirSync(bundleRoot, { recursive: true });
+    // Bun also claims npm names such as ws and undici, but returns those unprefixed.
+    return Bun.resolveSync(specifier, "/").startsWith("node:");
+  } catch {
+    return false;
+  }
+}
 
-    // SDK imports are absolute and must never refer to a prior scratch tree.
-    const key = JSON.stringify([entryKey(req, e), stageRoot]);
-    const cacheName = createHash("sha256")
-      .update(`${e.id}\0${key}`)
-      .digest("hex");
-    const cacheDir = join(bundleRoot, cacheName);
+/**
+ * Bundle extensions with their npm dependencies. Every file keeps its real location, and whatever
+ * the build cannot bind (computed or missing modules, native addons) is loaded from there at run time.
+ * Without `outdir` nothing is written.
+ */
+export async function buildGraph(
+  sources: string[],
+  hosts: Set<string>,
+  outdir?: string,
+): Promise<{ dependencies: string[]; result: BuildResult; failure?: string }> {
+  const roots = sources.map(source => realpathSync(source));
+  const files = new Set<string>();
+  const staticImports = new Map<string, Set<string>>();
+  const missing = new Map<string, string>();
+  const transformed = new Map<string, boolean>();
 
-    if (!req.force) {
-      const hit = loadHit(cacheDir, e, key);
-      if (hit) {
-        return {
-          ...e,
-          bundle: hit.bundle.path,
-          chunks: hit.chunks.map((chunk) => chunk.path),
-          dependencies: hit.dependencies.map((dependency) => dependency.path),
+  const isTransformed = (path: string): boolean => {
+    let known = transformed.get(path);
+    if (known === undefined) {
+      const loader = loaderFor(path);
+      known = loader === "ts" || loader === "tsx";
+      if (!known && !/\.cjs$/i.test(path)) {
+        // Node cannot load a file that imports a host module, so Pi's loader transforms it.
+        const text = readFileSync(path, "utf8");
+        known = [...hosts].some(name => text.includes(name)) &&
+          new Bun.Transpiler({ loader }).scanImports(text).some(item => hosts.has(item.path));
+      }
+      transformed.set(path, known);
+    }
+    return known;
+  };
+
+  const result = await Bun.build({
+    entrypoints: roots.map((_, index) => `${ENTRY}${index}`),
+    // Node's package conditions, as under official Pi.
+    target: "node",
+    splitting: true,
+    minify: { restructure: true },
+    metafile: true,
+    throw: false,
+    ...(outdir ? { outdir } : {}),
+    plugins: [{
+      name: "pi-aot-bundle",
+      setup(build: PluginBuild) {
+        const find = async (specifier: string, kind: string, importer: string) => {
+          const found = await build
+            .resolve(specifier, { kind, importer, resolveDir: dirname(importer), pluginData: build })
+            .catch(() => undefined);
+          return found && !found.errors.length && isAbsolute(found.path) ? realpathSync(found.path) : undefined;
         };
-      }
+        /** Whether the build can bind this import; otherwise it is loaded from disk at run time. */
+        const bindable = async (specifier: string, kind: Kind, importer: string) => {
+          if (hosts.has(specifier) || isNodeBuiltin(specifier) || specifier.startsWith("bun:")) return true;
+          const path = await find(specifier, kind, importer);
+          return !!path && (SCRIPT.test(path) || path.endsWith(".json"));
+        };
+
+        build.onResolve({ filter: /.*/ }, async args => {
+          if (args.pluginData === build) return undefined;
+          const { path: specifier, kind } = args;
+          if (kind === "entry-point-build") {
+            const index = Number(specifier.slice(ENTRY.length));
+            const root = roots[index]!;
+            // Node loads this one itself; the .mjs suffix selects Node's default-import interop.
+            const native = !isTransformed(root) &&
+              new Bun.Transpiler({ loader: loaderFor(root) }).scan(readFileSync(root, "utf8")).exports.length > 0;
+            return { path: `${root}#jiti${index}${native ? ".mjs" : ""}`, namespace: "jiti" };
+          }
+          if (hosts.has(specifier)) return { path: specifier, namespace: "pi-host" };
+          if (specifier.startsWith("bun:")) return { path: specifier, external: true };
+          if (isNodeBuiltin(specifier)) {
+            return { path: specifier.startsWith("node:") ? specifier : `node:${specifier}`, external: true };
+          }
+          const importer = unmark(args.importer);
+          const path = await find(specifier, kind, importer);
+          if (!path || !(SCRIPT.test(path) || path.endsWith(".json"))) {
+            // Behind import() or require() this is the extension's own runtime error to handle.
+            if (!path && kind === "import-statement") missing.set(importer, specifier);
+            return { path: JSON.stringify([importer, specifier, isTransformed(importer)]), namespace: "pi-disk" };
+          }
+          if (kind === "import-statement") {
+            const targets = staticImports.get(importer) ?? new Set();
+            staticImports.set(importer, targets.add(path));
+          }
+          if (path.endsWith(".json")) {
+            files.add(path);
+            return { path };
+          }
+          if (!isTransformed(path)) return { path };
+          // A shared npm file can import a transformed one; that copy belongs to no single extension.
+          const owner = /#jiti\d+/.exec(args.importer)?.[0] ?? "#jiti0";
+          return { path: path + owner, namespace: "jiti" };
+        });
+        build.onLoad({ filter: /.*/, namespace: "pi-host" }, ({ path }) => ({
+          loader: "js",
+          contents: `module.exports = __piAotScope.host(${JSON.stringify(path)});`,
+        }));
+        build.onLoad({ filter: /.*/, namespace: "pi-disk" }, ({ path }) => {
+          const [importer, specifier, transformed] = JSON.parse(path) as [string, string, boolean];
+          return {
+            loader: "js",
+            contents: `module.exports = __piAotScope(${JSON.stringify(importer)}, ${transformed}).require(${JSON.stringify(specifier)});`,
+          };
+        });
+        const load = async (args: { path: string }) => {
+          const path = unmark(args.path);
+          files.add(path);
+          const loader = loaderFor(path);
+          return {
+            // The TypeScript loader tolerates imports and re-exports of types.
+            loader: loader === "ts" || loader === "tsx" ? "ts" : "js",
+            contents: await rewrite(path, loader, isTransformed(path), (name, kind) => bindable(name, kind, path)),
+          };
+        };
+        build.onLoad({ filter: /.*/, namespace: "jiti" }, load);
+        build.onLoad({ filter: SCRIPT }, load);
+      },
+    }],
+  });
+
+  const reachable = new Set(roots);
+  let failure: string | undefined;
+  for (const file of reachable) {
+    const specifier = missing.get(file);
+    if (specifier !== undefined) failure ??= `cannot resolve ${specifier} from ${dirname(file)}`;
+    for (const next of staticImports.get(file) ?? []) reachable.add(next);
+  }
+  if (!result.success) failure ??= `build failed: ${result.logs.map(log => String(log)).join("; ")}`;
+  return {
+    dependencies: [...files].filter(path => !roots.includes(path)).sort(),
+    result,
+    ...(failure ? { failure } : {}),
+  };
+}
+
+/** Point a file's location, computed imports and unbound requires at its real path. */
+async function rewrite(
+  path: string,
+  loader: Loader,
+  transformed: boolean,
+  bindable: (specifier: string, kind: Kind) => Promise<boolean>,
+): Promise<string> {
+  const source = readFileSync(path, "utf8");
+  let token = "__piAotToken";
+  while (source.includes(token)) token += "_";
+  const names = { meta: `${token}Meta$`, require: `${token}Require$`, env: `${token}Env$`, import: `${token}Import$` };
+  const file = JSON.stringify(path);
+  const scope = `__piAotScope(${file}, ${transformed})`;
+  const options = { target: "node", trimUnusedImports: loader === "ts" || loader === "tsx" };
+  const first = new Bun.Transpiler({
+    ...options,
+    loader,
+    define: {
+      "import.meta": names.meta,
+      require: names.require,
+      "process.env.NODE_ENV": names.env,
+      __dirname: JSON.stringify(dirname(path)),
+      __filename: file,
+    },
+  }).transformSync(source);
+  // Bun's define cannot name import() itself, so spell each call as a property it can.
+  const spelled = `import.meta.${names.import}(`;
+  const respell = (skipMethods: boolean) => new Bun.Transpiler({
+    target: "node",
+    loader: "js",
+    define: { [`import.meta.${names.import}`]: names.import },
+  }).transformSync(first.replace(/(?<![\w$.#])import\(/g, (match, offset: number) => {
+    const start = first.lastIndexOf("\n", offset) + 1;
+    const end = first.indexOf("\n", offset);
+    const line = first.slice(start, end === -1 ? undefined : end);
+    return skipMethods && /^\s*(?:static |async |\*)*import\(.*\) \{\}?$/.test(line) ? match : spelled;
+  })).replaceAll(spelled, "import(");
+  let code = first;
+  if (/\bimport\(/.test(first)) {
+    try {
+      code = respell(false);
+    } catch {
+      // The file defines a method called "import", which cannot be spelled that way.
+      code = respell(true);
     }
+  }
 
-    const stagedTarget = (relativePath: string): string => {
-      const candidate = join(stageRoot, relativePath);
-      let target: string;
-      try {
-        target = realpathSync(candidate);
-      } catch {
-        throw attributedError(e.id, `missing staged module ${relativePath}`);
+  const call = new RegExp(`(${token}(?:Import|Require)\\$)\\((?:("(?:[^"\\\\\\n]|\\\\.)*")(?=[,)]))?`, "g");
+  const bound = new Map<string, string>();
+  for (const [text, name, literal] of code.matchAll(call)) {
+    if (!literal || bound.has(text)) continue;
+    const isImport = name === names.import;
+    if (await bindable(JSON.parse(literal), isImport ? "dynamic-import" : "require-call")) {
+      bound.set(text, `${isImport ? "import" : "require"}(${literal}`);
+    }
+  }
+  code = code.replace(call, text => bound.get(text) ?? text);
+  return code
+    .replaceAll(names.meta, () => `${scope}.meta`)
+    .replaceAll(names.require, () => `${scope}.require`)
+    .replaceAll(names.env, () => `${scope}.env.NODE_ENV`)
+    .replaceAll(names.import, () => `${scope}.import`);
+}
+
+/** Bundle all entries together, so that npm modules they share stay one instance as under Node. */
+export async function bundle(
+  req: Request,
+  entries: Entry[],
+  hosts: Set<string>,
+): Promise<Bundled[]> {
+  const { key, cacheDir } = cacheFor(req, entries, hosts);
+  const staging = `${cacheDir}.tmp-${process.pid}-${Date.now()}`;
+  mkdirSync(staging, { recursive: true });
+  try {
+    const { result, failure } = await buildGraph(entries.map(entry => entry.source), hosts, staging);
+    if (failure) throw new Error(failure);
+    const outputs = result.metafile!.outputs;
+    const bundled = entries.map(({ dependencies }, index) => {
+      const reached = new Set([`./${ENTRY}${index}.js`]);
+      for (const file of reached) {
+        for (const next of outputs[file]!.imports) if (outputs[next.path]) reached.add(next.path);
       }
-      if (!isInside(stageRoot, target) || !statSync(target).isFile()) {
-        throw attributedError(e.id, `unsafe staged module ${relativePath}`);
-      }
-      return target;
-    };
-
-    staging = `${cacheDir}.tmp-${process.pid}-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2)}`;
-    rmSync(staging, { recursive: true, force: true });
-    mkdirSync(staging, { recursive: true });
-
-    const dependencies = new Set<string>();
-    const result = await Bun.build({
-      entrypoints: [e.source],
-      target: "bun",
-      packages: "external",
-      splitting: true,
-      minify: { restructure: true },
-      outdir: staging,
-      plugins: [
-        {
-          name: "pi-aot-bundle",
-          setup(build) {
-            build.onResolve({ filter: /.*/ }, (args) => {
-              const specifier = args.path;
-              const alias = ALIASES[specifier];
-              if (alias) {
-                return { path: stagedTarget(alias), external: true };
-              }
-              if (
-                specifier.startsWith(".") ||
-                isAbsolute(specifier) ||
-                specifier.startsWith("node:") ||
-                specifier.startsWith("bun:")
-              ) {
-                return undefined;
-              }
-              let resolved: string;
-              try {
-                resolved = Bun.resolveSync(
-                  specifier,
-                  args.resolveDir || dirname(e.source),
-                );
-              } catch {
-                throw attributedError(
-                  e.id,
-                  `cannot resolve ${specifier} from ${args.resolveDir || dirname(e.source)}`,
-                );
-              }
-              if (!isAbsolute(resolved)) return undefined;
-              let canonical: string;
-              try {
-                canonical = realpathSync(resolved);
-              } catch {
-                throw attributedError(e.id, `unreadable dependency ${specifier}`);
-              }
-              if (!statSync(canonical).isFile()) {
-                throw attributedError(e.id, `dependency is not a file ${specifier}`);
-              }
-              dependencies.add(canonical);
-              return { path: canonical, external: true };
-            });
-            build.onLoad(
-              { filter: /\.[cm]?[jt]sx?$/i },
-              (args) => {
-                const source = readFileSync(args.path, "utf8");
-                const url = JSON.stringify(pathToFileURL(args.path).href);
-                return {
-                  contents: source.replace(
-                    /\bimport\.meta\.url\b/g,
-                    () => url,
-                  ),
-                  loader: loaderFor(args.path),
-                };
-              },
-            );
-          },
-        },
-      ],
+      const [bundle, ...chunks] = [...reached].map(file => join(cacheDir, file));
+      return { bundle: bundle!, chunks: chunks.sort(), dependencies };
     });
-    if (!result.success) {
-      const messages = result.logs.map((log) => String(log)).join("; ");
-      throw attributedError(e.id, `build failed${messages ? `: ${messages}` : ""}`);
-    }
-
-    const outputs = result.outputs.map((output) => {
-      const absolute = resolve(output.path);
-      const rel = relative(staging!, absolute);
-      if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-        throw attributedError(e.id, "build output escaped bundle staging");
-      }
-      return { kind: output.kind, rel, finalPath: join(cacheDir, rel) };
-    });
-    const entryOutputs = outputs.filter((output) => output.kind === "entry-point");
-    if (entryOutputs.length !== 1) {
-      throw attributedError(
-        e.id,
-        `expected one entry output, found ${entryOutputs.length}`,
-      );
-    }
-    const main = entryOutputs[0]!;
-    const chunks = outputs
-      .filter((output) => output !== main)
-      .sort((left, right) => left.rel.localeCompare(right.rel));
-
     rmSync(cacheDir, { recursive: true, force: true });
     renameSync(staging, cacheDir);
-    staging = null;
-
-    const dependenciesRecord: FileRecord[] = [...dependencies]
-      .sort()
-      .map((path) => ({ path, sha256: sha256File(path) }));
+    const files = new Set(bundled.flatMap(entry => [entry.bundle, ...entry.chunks, ...entry.dependencies]));
     const manifest: Manifest = {
-      schema: 1,
-      entryId: e.id,
+      schema: 2,
       key,
-      source: e.source,
-      bundle: { path: main.finalPath, sha256: sha256File(main.finalPath) },
-      chunks: chunks.map((chunk) => ({
-        path: chunk.finalPath,
-        sha256: sha256File(chunk.finalPath),
-      })),
-      dependencies: dependenciesRecord,
+      entries: bundled,
+      files: [...files].map(path => ({ path, sha256: sha256File(path) })),
     };
     const manifestPath = join(cacheDir, ".manifest.json");
-    const manifestTemp = `${manifestPath}.tmp`;
-    writeFileSync(manifestTemp, `${JSON.stringify(manifest, null, 2)}\n`);
-    renameSync(manifestTemp, manifestPath);
-
-    return {
-      ...e,
-      bundle: manifest.bundle.path,
-      chunks: manifest.chunks.map((chunk) => chunk.path),
-      dependencies: manifest.dependencies.map((dependency) => dependency.path),
-    };
-  } catch (error) {
-    const message = reasonOf(error);
-    if (message.startsWith(`bundle ${e.id}:`)) throw error;
-    throw attributedError(e.id, message);
+    writeFileSync(`${manifestPath}.tmp`, JSON.stringify(manifest));
+    renameSync(`${manifestPath}.tmp`, manifestPath);
+    return bundled;
   } finally {
-    if (staging) rmSync(staging, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
   }
 }

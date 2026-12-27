@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Request } from "./model";
 import { run } from "./main";
@@ -43,6 +43,8 @@ const extensionCache = new Map();
 function isCurrentCacheToken(cacheToken) {
     return cacheToken !== undefined && extensionCacheCwd === cacheToken.cwd && extensionCacheGeneration === cacheToken.generation;
 }
+async function getVirtualModules() { return {}; }
+async function getCreateJiti() { throw new Error("no jiti"); }
 async function loadExtensionModule(extensionPath, cacheToken) {
     __jitiCalls.push(extensionPath);
     return __jitiFactory;
@@ -156,6 +158,10 @@ function makePiPackage(root: string): string {
   put(join(pkg, "dist", "core", "extensions", "loader.js"), syntheticLoader());
   put(join(pkg, "dist", "core", "resource-loader.js"), syntheticResourceLoader());
   put(
+    join(pkg, "dist", "core", "extensions", "virtual-modules.js"),
+    'export const VIRTUAL_MODULES = {\n    "@earendil-works/pi-coding-agent": {},\n};\n',
+  );
+  put(
     join(pkg, "package.json"),
     JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.11.0" }),
   );
@@ -213,6 +219,8 @@ test("forced", async () => {
     put(
       join(extDir, "index.ts"),
       [
+        'import "fs";',
+        'import "crypto";',
         'import { local } from "./local";',
         'export async function lazy() {',
         '  const mod = await import("./lazy");',
@@ -339,6 +347,31 @@ test("forced", async () => {
       "utf8",
     );
     expect(mixedLoader).not.toContain(join(badDir, "index.ts"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("directory manifest keeps Pi dispatch identity while bundling its sole index", async () => {
+  const root = tempRoot();
+  try {
+    const agent = join(root, "agent");
+    const dir = join(agent, "npm/node_modules/example");
+    const index = join(dir, "index.ts");
+    put(join(agent, "settings.json"), JSON.stringify({ packages: ["npm:example"] }));
+    put(join(dir, "package.json"), JSON.stringify({ pi: { extensions: ["./"] } }));
+    put(index, "export default function () {}");
+    const req = request(root, agent, makePiPackage(root), join(root, "stage"), join(root, "cache"));
+    mkdirSync(req.stageDir);
+    const { entries } = await run(req);
+    expect(entries[0]!.source).toBe(dir);
+    expect(entries[0]!.dependencies).toContain(index);
+    const reply = await run({ ...req, op: "prepare", entries });
+    expect(reply.failures).toEqual([]);
+    expect(reply.entries[0]!.source).toBe(dir);
+    expect(reply.entries[0]!.bundle).not.toBeNull();
+    put(join(dir, "index.js"), "export default function () {}");
+    expect((await run(req)).failures).toHaveLength(1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -503,7 +536,7 @@ test("inspect_graph", async () => {
     const base = request(
       root,
       agentDir,
-      join(root, "package"),
+      makePiPackage(root),
       join(root, "stage"),
       join(root, "bundles"),
     );
@@ -525,64 +558,45 @@ test("inspect_graph", async () => {
     ]) {
       expect(entry.dependencies).toContain(dep);
     }
-    expect(entry.assets).toEqual([...entry.assets].sort());
-    expect(entry.assets).toContain(resolve(extDir, "asset.txt"));
+    // Assets are read from their real location at run time, so an edit needs no rebuild.
+    expect(entry.assets).toEqual([]);
     expect(reply.watchPaths).toContain(entry.source);
     for (const dep of entry.dependencies) expect(reply.watchPaths).toContain(dep);
-    for (const asset of entry.assets) expect(reply.watchPaths).toContain(asset);
     expect(reply.watchPaths).toContain(resolve(agentDir, "extensions"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("unsafe", async () => {
+test("only a missing static import excludes an extension", async () => {
   const root = tempRoot();
   try {
     const agentDir = join(root, "agent");
-    const dynamicSource = join(agentDir, "extensions", "dynamic", "index.ts");
-    const literalSource = join(agentDir, "extensions", "literal", "index.ts");
-    const goodSource = join(agentDir, "extensions", "good", "index.ts");
-    put(dynamicSource, 'export default async function () { const p = "./x"; return await import(p); }\n');
-    put(
-      literalSource,
-      'export const s = "import.meta.url";\nexport default function () { return s; }\n',
+    const sources: Record<string, string> = {
+      computed: 'export default async (p) => import(p);',
+      literal: 'export const s = "import.meta.url"; export default () => s;',
+      lazy: 'export default async () => { try { return await import("absent-peer"); } catch {} };',
+      guarded: 'export default () => { try { return require("absent-peer"); } catch {} };',
+      behind: 'export default () => import("./behind-lazy");',
+      missing: 'import "absent-peer"; export default () => {};',
+      nested: 'import "./nested-dep"; export default () => {};',
+    };
+    for (const [name, source] of Object.entries(sources)) {
+      put(join(agentDir, "extensions", name, "index.ts"), source);
+    }
+    put(join(agentDir, "extensions/behind/behind-lazy.ts"), 'import "absent-peer";');
+    put(join(agentDir, "extensions/nested/nested-dep.ts"), 'import "absent-peer";');
+    const reply = await run(
+      request(root, agentDir, makePiPackage(root), join(root, "stage"), join(root, "bundles")),
     );
-    put(goodSource, 'export const ok = true;\nexport default function () { return ok; }\n');
-
-    const base = request(
-      root,
-      agentDir,
-      join(root, "package"),
-      join(root, "stage"),
-      join(root, "bundles"),
-    );
-    const reply = await run(base);
-    const dynamicEntry = reply.entries.find((entry) => entry.source === dynamicSource)!;
-    const literalEntry = reply.entries.find((entry) => entry.source === literalSource)!;
-    const goodEntry = reply.entries.find((entry) => entry.source === goodSource)!;
-    expect(dynamicEntry).toBeDefined();
-    expect(literalEntry).toBeDefined();
-    expect(goodEntry).toBeDefined();
-    expect(
-      reply.failures.some(
-        (failure) =>
-          failure.entryId === dynamicEntry.id &&
-          failure.phase === "inspect" &&
-          /dynamic import/i.test(failure.reason),
-      ),
-    ).toBe(true);
-    expect(
-      reply.failures.some(
-        (failure) =>
-          failure.entryId === literalEntry.id &&
-          failure.phase === "inspect" &&
-          /import\.meta\.url/i.test(failure.reason),
-      ),
-    ).toBe(true);
-    expect(reply.failures.some((failure) => failure.entryId === goodEntry.id)).toBe(false);
-    expect(goodEntry.dependencies).toEqual([]);
-    expect(goodEntry.assets).toEqual([]);
+    const failed = reply.failures.map(failure => {
+      expect(failure.reason).toContain("cannot resolve absent-peer from");
+      return reply.entries.find(entry => entry.id === failure.entryId)!;
+    });
+    expect(failed.map(entry => basename(dirname(entry.source))).sort()).toEqual(["missing", "nested"]);
+    // Repairing any file the failed graph reached must be noticed.
+    const nested = failed.find(entry => entry.source.includes("nested"))!;
+    expect(nested.dependencies).toEqual([realpathSync(join(agentDir, "extensions/nested/nested-dep.ts"))]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

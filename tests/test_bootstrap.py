@@ -43,7 +43,7 @@ curl() {
                         ['sh'], input=mocks + script.replace('/dev/tty', str(tty)),
                         cwd=ROOT, env={'HOME': home, 'OS': system, 'MACHINE': machine, 'LATEST': self.latest,
                                        'PATH': os.environ['PATH']}, capture_output=True, text=True)
-                    if target == 'linux-x64' or answer == 'y':
+                    if answer == 'y':
                         self.assertIn(f'/download/v12.34.56/pi-aot-{target}.zip', result.stdout, result.stderr)
                     else:
                         self.assertNotEqual(result.returncode, 0)
@@ -135,7 +135,7 @@ curl() {
                        {'assets': [{'name': 'pi-aot-linux-x64.zip', 'digest': 'sha256:' + '0' * 64}]}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as home:
                 latest = json.dumps({**json.loads(self.latest), **change})
-                result = subprocess.run(['sh'], input=mocks + script, cwd=ROOT, text=True,
+                result = subprocess.run(['sh', '-s', '--', '--experimental'], input=mocks + script, cwd=ROOT, text=True,
                                         env={'HOME': home, 'PATH': os.environ['PATH'], 'LATEST': latest},
                                         capture_output=True)
                 self.assertNotEqual(result.returncode, 0)

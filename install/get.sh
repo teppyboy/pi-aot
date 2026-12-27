@@ -14,22 +14,18 @@ main() {
         *) echo 'Expected x64 or ARM64' >&2; exit 1 ;;
     esac
     target="$os-$arch"
-    if [ "$target" = linux-x64 ]; then
-        set --
-    else
-        if [ "${1:-}" != --experimental ]; then
-            printf 'Install the experimental %s build? [y/N] ' "$target" >&2
-            if ! IFS= read -r answer </dev/tty; then
-                echo 'No terminal. Pass --experimental to opt in.' >&2
-                exit 1
-            fi
-            case "$answer" in
-                [Yy]|[Yy][Ee][Ss]) ;;
-                *) echo 'Installation cancelled.' >&2; exit 1 ;;
-            esac
+    if [ "${1:-}" != --experimental ]; then
+        printf 'Install the experimental %s build? [y/N] ' "$target" >&2
+        if ! IFS= read -r answer </dev/tty; then
+            echo 'No terminal. Pass --experimental to opt in.' >&2
+            exit 1
         fi
-        set -- --experimental
+        case "$answer" in
+            [Yy]|[Yy][Ee][Ss]) ;;
+            *) echo 'Installation cancelled.' >&2; exit 1 ;;
+        esac
     fi
+    set -- --experimental
     python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "Python 3.11+ required")'
     prefix="${HOME:?}/.local/opt/pi-aot"
     tmp=$(mktemp -d)

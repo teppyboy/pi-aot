@@ -171,15 +171,10 @@ class QualifyContractTests(unittest.TestCase):
             },
         )
         for target, entry in data["targets"].items():
-            if target != "linux-x64":
+            with self.subTest(target=target):
                 self.assertIs(entry["qualified"], False)
                 self.assertIs(entry["experimental"], True)
                 self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
-                continue
-            self.assertIs(entry["qualified"], True)
-            self.assertEqual(entry["revision"], "98ec035dbbb7f07627415dea067f5b1562ff761f")
-            self.assertEqual(entry["sha256"], "4b1816dae30f1bb2522fef87d77e608af9bdf4a8c6996d67f5b3221f42121ca4")
-            self.assertEqual(entry["recordSha256"], "6f18393c6678f9c528c267499c69ef6a0a0b564dbc85ec4efe6f90a3a36e1ea7")
 
 
 if __name__ == "__main__":

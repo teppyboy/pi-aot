@@ -10,7 +10,7 @@ Both commands install the latest stable GitHub release of Pi AOT. Run the same c
 
 You'll need the official managed Node install of Pi. CI tests npm's latest Pi release. Pi AOT isn't on npm.
 
-Linux and macOS require Python 3.11 or newer. On Linux ARM64 and macOS, press `Y` to accept the experimental build.
+Linux and macOS require Python 3.11 or newer. Press `Y` to accept the experimental build. Without a terminal, end the command with `sh -s -- --experimental`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/teppyboy/pi-aot/main/install/get.sh | sh
@@ -37,19 +37,13 @@ Save the ZIP for your platform and its `.sha256` file in the same directory, `DI
 | macOS | `darwin-x64` | `darwin-arm64` |
 | Windows | `windows-x64` | `windows-arm64` |
 
-Linux x64 is the only build that passed full qualification. Its [Unix installer](install/install.sh) requires Python 3.11 or newer:
-
-```sh
-sh install/install.sh --prefix PREFIX --assets DIR
-```
-
 ## Experimental targets
 
-Linux ARM64, macOS and Windows start Pi through the Rust manager every time. We haven't measured the speedup on these platforms.
+Every v0.1.6 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
 
-For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
+The [Unix installer](install/install.sh) requires Python 3.11 or newer. For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
-Linux ARM64 and macOS:
+Linux and macOS:
 
 ```sh
 sh install/install.sh --prefix PREFIX --assets DIR --experimental --sha256 HEX
@@ -99,7 +93,7 @@ Review the log before sharing it. It can include local paths and extension detai
 
 ## Benchmarks
 
-We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
+These results come from an earlier build and were not repeated for v0.1.6. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
 
 | Runtime | Round 1 | Round 2 |
 | --- | ---: | ---: |

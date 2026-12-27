@@ -51,9 +51,7 @@ def _stage(archive: Path, digest: str, stage: Path, suffix: str) -> str:
     registry = json.dumps({'schema': 1, 'targets': {target: record}}).encode()
     (stage / 'targets.json').write_bytes(registry)
     if suffix == 'sh':
-        # The production Linux x64 branch expects a qualified release.
-        return 'curl() { cp "$STAGE/${4##*/}" "$6"; }\n' + script.replace(
-            '        set --\n', '        set -- --experimental\n')
+        return 'curl() { cp "$STAGE/${4##*/}" "$6"; }\n' + script
     key = "[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')"
     if script.count(key) != 1:
         raise ValueError('Unexpected bootstrap registry access')

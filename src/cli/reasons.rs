@@ -45,6 +45,10 @@ fn plain(reason: &str) -> Option<String> {
             "a require() path is only known at runtime",
         ),
         (
+            "needs sloppy mode",
+            "its code needs JavaScript's old non-strict mode",
+        ),
+        (
             "unsafe dynamic import",
             "an import() path is only known at runtime",
         ),

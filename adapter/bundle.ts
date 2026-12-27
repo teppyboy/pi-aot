@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -53,7 +54,7 @@ declare const Bun: {
   resolveSync(specifier: string, parent: string): string;
   Transpiler: new (options: Record<string, unknown>) => {
     transformSync(source: string): string;
-    scan(source: string): { exports: string[] };
+    scan(source: string): { exports: string[]; imports: { path: string; kind: string }[] };
     scanImports(source: string): { path: string }[];
   };
 };
@@ -178,12 +179,47 @@ export async function buildGraph(
     return known;
   };
 
+  const manifests = new Map<string, string | undefined>();
+  const manifestOf = (dir: string): string | undefined => {
+    if (!manifests.has(dir)) {
+      const path = join(dir, "package.json");
+      manifests.set(dir, existsSync(path) ? path : dirname(dir) === dir ? undefined : manifestOf(dirname(dir)));
+    }
+    return manifests.get(dir);
+  };
+  const isModulePackage = (path: string): boolean => {
+    const manifest = manifestOf(dirname(path));
+    try {
+      return !!manifest && JSON.parse(readFileSync(manifest, "utf8")).type === "module";
+    } catch {
+      return false;
+    }
+  };
+  const isCommonJS = (path: string) => {
+    if (/\.m?tsx?$/i.test(path) || path.endsWith(".mjs") || isTransformed(path)) return false;
+    if (!/\.cts$|\.cjs$/i.test(path) && isModulePackage(path)) return false;
+    const source = readFileSync(path, "utf8");
+    if (!/\b(?:import|export)\b/.test(source)) return true;
+    const { exports, imports } = new Bun.Transpiler({ loader: loaderFor(path) }).scan(source);
+    return !exports.length && !imports.some(item => item.kind === "import-statement") && !/\bimport\.meta\b/.test(source);
+  };
+  let unsafe: string | undefined;
+  const disk = new Map<string, boolean>();
+  const fromDisk = (path: string): boolean => {
+    let known = disk.get(path);
+    if (known === undefined) disk.set(path, known = isCommonJS(path) && needsDisk(readFileSync(path, "utf8")));
+    return known;
+  };
+  for (const root of roots) {
+    if (fromDisk(root)) return { dependencies: [], result: { success: true, logs: [] }, failure: `needs sloppy mode: ${root}` };
+  }
+
   const result = await Bun.build({
     entrypoints: roots.map((_, index) => `${ENTRY}${index}`),
     // Node's package conditions, as under official Pi.
     target: "node",
     splitting: true,
-    minify: { restructure: true },
+    minify: { restructure: true, keepNames: true },
     metafile: true,
     throw: false,
     ...(outdir ? { outdir } : {}),
@@ -194,7 +230,11 @@ export async function buildGraph(
           const found = await build
             .resolve(specifier, { kind, importer, resolveDir: dirname(importer), pluginData: build })
             .catch(() => undefined);
-          return found && !found.errors.length && isAbsolute(found.path) ? realpathSync(found.path) : undefined;
+          if (!found || found.errors.length || !isAbsolute(found.path)) return undefined;
+          // Node and jiti try .js before .ts; Bun does the opposite.
+          const script = /\.[cm]?tsx?$/i.test(found.path) && /^\.\.?\//.test(specifier) &&
+            `${resolve(dirname(importer), specifier)}.js`;
+          return realpathSync(script && existsSync(script) ? script : found.path);
         };
         /** Whether the build can bind this import; otherwise it is loaded from disk at run time. */
         const bindable = async (specifier: string, kind: Kind, importer: string) => {
@@ -234,6 +274,9 @@ export async function buildGraph(
             files.add(path);
             return { path };
           }
+          if (fromDisk(path)) {
+            return { path: JSON.stringify([importer, path, false]), namespace: "pi-disk" };
+          }
           if (!isTransformed(path)) return { path };
           // A shared npm file can import a transformed one; that copy belongs to no single extension.
           const owner = /#jiti\d+/.exec(args.importer)?.[0] ?? "#jiti0";
@@ -247,7 +290,7 @@ export async function buildGraph(
           const [importer, specifier, transformed] = JSON.parse(path) as [string, string, boolean];
           return {
             loader: "js",
-            contents: `module.exports = __piAotScope(${JSON.stringify(importer)}, ${transformed}).require(${JSON.stringify(specifier)});`,
+            contents: `module.exports = __piAotScope(${JSON.stringify(plain(importer))}, ${transformed}).require(${JSON.stringify(specifier)});`,
           };
         });
         const load = async (args: { path: string }) => {
@@ -257,7 +300,12 @@ export async function buildGraph(
           return {
             // The TypeScript loader tolerates imports and re-exports of types.
             loader: loader === "ts" || loader === "tsx" ? "ts" : "js",
-            contents: await rewrite(path, loader, isTransformed(path), (name, kind) => bindable(name, kind, path)),
+            contents: (isCommonJS(path) ? `if (__piAotScope.loaded(${JSON.stringify(plain(path))}, module)) return;` : "") +
+              await rewrite(path, loader, isTransformed(path), (name, kind) => bindable(name, kind, path))
+                .catch(error => {
+                  if (/^unsafe /.test(error?.message)) unsafe ??= error.message;
+                  throw error;
+                }),
           };
         };
         build.onLoad({ filter: /.*/, namespace: "jiti" }, load);
@@ -273,13 +321,84 @@ export async function buildGraph(
     if (specifier !== undefined) failure ??= `cannot resolve ${specifier} from ${dirname(file)}`;
     for (const next of staticImports.get(file) ?? []) reachable.add(next);
   }
+  failure ??= unsafe;
   if (!result.success) failure ??= `build failed: ${result.logs.map(log => String(log)).join("; ")}`;
+  // A package.json decides which file an import means.
+  for (const file of [...files]) {
+    const manifest = file.includes("node_modules") && manifestOf(dirname(file));
+    if (manifest) files.add(manifest);
+  }
   return {
     dependencies: [...files].filter(path => !roots.includes(path)).sort(),
     result,
     ...(failure ? { failure } : {}),
   };
 }
+
+/** Rename every import() call. Bun's define cannot name it, so spell each call as a property it can. */
+function respell(source: string, name: string): string {
+  const spelled = `import.meta.${name}(`;
+  const transpiler = new Bun.Transpiler({ target: "node", loader: "js", define: { [`import.meta.${name}`]: name } });
+  const methods = new Set<number>();
+  for (;;) {
+    const starts = new Map<number, number>();
+    let shift = 0;
+    const text = source.replace(/(?<![\w$.#])import\(/g, (match, offset: number) => {
+      if (methods.has(offset)) return match;
+      starts.set(offset + shift + "import".length, offset);
+      shift += spelled.length - match.length;
+      return spelled;
+    });
+    if (!starts.size) return source;
+    try {
+      return transpiler.transformSync(text).replaceAll(spelled, "import(");
+    } catch (error: any) {
+      // A method called "import" cannot be spelled that way. The parser says where, in UTF-8 bytes.
+      const bytes = Buffer.from(text);
+      const before = methods.size;
+      for (const { position } of error.errors ?? [error]) {
+        const found = position && starts.get(bytes.subarray(0, position.offset).toString().length);
+        if (typeof found === "number") methods.add(found);
+      }
+      if (methods.size === before) throw error;
+    }
+  }
+}
+
+/** Whether a CommonJS file relies on what bundling changes: sloppy mode, or its own name in a stack trace. */
+function needsDisk(source: string): boolean {
+  if (/^\s*(?:(?:\/\*[^]*?\*\/|\/\/.*)\s*)*["']use strict["']/.test(source)) return false;
+  const parse = (text: string, define = {}) =>
+    new Bun.Transpiler({ target: "node", loader: "js", define }).transformSync(text);
+  let code: string;
+  try {
+    code = parse(source);
+  } catch {
+    return false; // The build reports this itself.
+  }
+  if (/\barguments\.callee\b|\bfunction\s*\(\)\s*\{\s*return this\b|\brequire\("bindings"\)/.test(code)) return true;
+  try {
+    parse(`"use strict";${source.replace(/^#!.*/, "")}`);
+  } catch {
+    return true;
+  }
+  // Assignments to undeclared names create globals. Only a free name takes a define.
+  const assigned = (prefix: string) => new RegExp(
+    `(?:\\+\\+|--|\\bfor \\()${prefix}([\\w$]+)|(?<![.\\w$])${prefix}([\\w$]+)(?:\\+\\+|--| (?:[-+*/%&|^]|\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?)?= )`, "g");
+  const define: Record<string, string> = {};
+  for (const [, a, b] of code.matchAll(assigned(""))) {
+    const name = (a ?? b)!;
+    if (/^[A-Za-z_$]/.test(name) && !(name in globalThis) &&
+      !/^(?:exports|module|require|arguments|var|let|const|this|undefined)$/.test(name)) define[name] = `__piAotFree_${name}`;
+  }
+  if (!Object.keys(define).length) return false;
+  const free = parse(code, define);
+  return [...free.matchAll(assigned("__piAotFree_"))]
+    .some(([, a, b]) => !free.includes(`typeof __piAotFree_${a ?? b}`));
+}
+
+/** Windows' extended prefix breaks forward slashes and "..", and official Pi never passes it to extensions. */
+const plain = (path: string) => path.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
 
 /** Point a file's location, computed imports and unbound requires at its real path. */
 async function rewrite(
@@ -292,7 +411,7 @@ async function rewrite(
   let marker = "__piAotToken";
   while (source.includes(marker)) marker += "_";
   const names = { meta: `${marker}Meta$`, require: `${marker}Require$`, env: `${marker}Env$`, import: `${marker}Import$` };
-  const file = JSON.stringify(path);
+  const file = JSON.stringify(plain(path));
   const scope = `__piAotScope(${file}, ${transformed})`;
   const options = { target: "node", trimUnusedImports: loader === "ts" || loader === "tsx" };
   const first = new Bun.Transpiler({
@@ -302,32 +421,17 @@ async function rewrite(
       "import.meta": names.meta,
       require: names.require,
       "process.env.NODE_ENV": names.env,
-      __dirname: JSON.stringify(dirname(path)),
+      __dirname: JSON.stringify(dirname(plain(path))),
       __filename: file,
     },
   }).transformSync(source);
-  // Bun's define cannot name import() itself, so spell each call as a property it can.
-  const spelled = `import.meta.${names.import}(`;
-  const respell = (skipMethods: boolean) => new Bun.Transpiler({
-    target: "node",
-    loader: "js",
-    define: { [`import.meta.${names.import}`]: names.import },
-  }).transformSync(first.replace(/(?<![\w$.#])import\(/g, (match, offset: number) => {
-    const start = first.lastIndexOf("\n", offset) + 1;
-    const end = first.indexOf("\n", offset);
-    const line = first.slice(start, end === -1 ? undefined : end);
-    return skipMethods && /^\s*(?:static |async |\*)*import\(.*\) \{\}?$/.test(line) ? match : spelled;
-  })).replaceAll(spelled, "import(");
-  let code = first;
-  if (/\bimport\(/.test(first)) {
-    try {
-      code = respell(false);
-    } catch {
-      // The file defines a method called "import", which cannot be spelled that way.
-      code = respell(true);
-    }
+  let code = respell(first, names.import);
+  const computed = new RegExp(`${marker}(?:Import|Require)\\$\\(\\s*["\x60]\\.\\.?/`);
+  const literal = new RegExp(`${marker}(?:Import|Require)\\$\\("(?:[^"\\\\\\n]|\\\\.)*"[,)]`, "g");
+  if (transformed && computed.test(code.replace(literal, ""))) {
+    // The files it finds on disk would import second copies of the embedded ones, with their own state.
+    throw new Error(`unsafe dynamic import: computed path in ${path}`);
   }
-
   const call = new RegExp(`(${marker}(?:Import|Require)\\$)\\((?:("(?:[^"\\\\\\n]|\\\\.)*")(?=[,)]))?`, "g");
   const bound = new Map<string, string>();
   for (const [text, name, literal] of code.matchAll(call)) {

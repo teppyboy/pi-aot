@@ -55,5 +55,17 @@ function __piAotInstall(virtualModules, getCreateJiti) {
         return scopes.get(file);
     };
     scope.host = host;
+    // Share CommonJS modules with code loaded from disk, as Node's cache does. True if disk came first.
+    const { cache } = __piAotCreateRequire(import.meta.url);
+    scope.loaded = (file, module) => {
+        const known = cache[file];
+        if (known) {
+            module.exports = known.exports;
+            return true;
+        }
+        module.id = module.filename = file;
+        cache[file] = module;
+        return false;
+    };
     Object.defineProperty(globalThis, "__piAotScope", { value: scope });
 }

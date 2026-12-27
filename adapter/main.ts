@@ -59,10 +59,10 @@ function entryFile(source: string): { file: string; dependencies: string[]; fail
     const dir = realpathSync(source);
     const manifest = join(dir, "package.json");
     const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-    const indexes = readdirSync(dir).filter(name => /^index(?:\.|$)/i.test(name));
+    const indexes = readdirSync(dir).filter((name: string) => /^index(?:\.|$)/i.test(name));
     const index = join(dir, "index.ts");
     const parent = dirname(dir);
-    const sibling = readdirSync(parent).some(name =>
+    const sibling = readdirSync(parent).some((name: string) =>
       join(parent, name).toLowerCase().startsWith(dir.toLowerCase() + "."),
     );
     if (

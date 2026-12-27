@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundle, cached, hostModules } from "./bundle";
+import { buildGraph, bundle, cached, hostModules } from "./bundle";
 import type { Entry, Request } from "./model";
 import runtime from "./runtime.js.txt" with { type: "text" };
 
@@ -165,6 +165,55 @@ exports.helper = () => ({ dir: __dirname, file: __filename, computed: load("./" 
     put(join(ext, "core.cjs"), "module.exports = 'v2';");
     pack(join(modules, "peer"), { main: "i.js" }, { "i.js": "exports.peer = 'installed';" });
     expect(run()[0]).toMatchObject({ disk: "v2", peer: "installed", required: "installed" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("CommonJS, import methods and computed paths behave as under Node", async () => {
+  const { root, req, entries, extension, hosts } = setup();
+  try {
+    const ext = extension("one", `
+import sloppy from "sloppy";
+import table from "table";
+import first from "./both";
+import { TimeoutError as A } from "ea";
+import { TimeoutError as B } from "eb";
+const o = { a: 1, import(x: any) { return "o" + x; } };
+class C { static async import(x: any) { return "c" + x; } get y() { return 1; } }
+class D { get import() { return "d"; } }
+export default async () => ({
+  sloppy: sloppy(), table: table.load(), first, names: [new A().name, new B().name],
+  methods: [o.import(1), await C.import(2), new D().import, (await import("./lazy")).lazy, "import(é)"],
+});`);
+    put(join(ext, "lazy.ts"), "export const lazy = 9;");
+    put(join(ext, "both.js"), "module.exports = 'js';");
+    put(join(ext, "both.ts"), "export default 'ts';");
+    const modules = join(root, "node_modules");
+    pack(join(modules, "sloppy"), { main: "i.js" }, {
+      "i.js": "module.exports = function () { with ({ a: 1 }) { total = a; } return [total, typeof arguments.callee]; };",
+    });
+    pack(join(modules, "table"), { main: "i.js" }, {
+      "i.js": "exports.names = []; exports.load = () => { require('./locale/' + 'fr'); return exports.names; };",
+      "locale/fr.js": "require('../i').names.push('fr');",
+    });
+    for (const name of ["ea", "eb"]) {
+      pack(join(modules, name), { type: "module", main: "i.js" }, {
+        "i.js": "import './side.js'; export class TimeoutError extends Error { constructor() { super(); this.name = this.constructor.name; } }",
+        "side.js": "globalThis.side = 1;",
+      });
+    }
+    const [built] = await bundle(req, entries, hosts);
+    expect(compile(root, [built!.bundle])()[0]).toEqual({
+      sloppy: [1, "function"], table: ["fr"], first: "js", names: ["TimeoutError", "TimeoutError"],
+      methods: ["o1", "c2", "d", 9, "import(é)"],
+    });
+
+    // Tools read from a directory share state with files that a bundle would duplicate.
+    extension("two", 'export default async (name: string) => import("./tools/" + name);');
+    const graph = await buildGraph([entries[1]!.source], hosts);
+    expect(graph.failure).toStartWith("unsafe dynamic import: ");
+    expect((await buildGraph([entries[0]!.source], hosts)).dependencies).toContain(join(modules, "table/package.json"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

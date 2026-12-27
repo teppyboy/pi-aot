@@ -644,6 +644,26 @@ fn check_permit(c: &Candidate, permit: &Permit) -> Result<()> {
     Ok(())
 }
 
+/// The path as a user writes it in settings. Pi finds no extension behind Windows' extended prefix,
+/// and two probes without extensions would match.
+fn as_configured(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+        .map_or_else(|| path.into(), PathBuf::from)
+}
+
+#[test]
+fn extended_paths_are_probed_as_configured() {
+    for (given, want) in [
+        (r"\\?\C:\a\index.ts", r"C:\a\index.ts"),
+        (r"\\?\UNC\host\a.ts", r"\\?\UNC\host\a.ts"),
+        ("/a/index.ts", "/a/index.ts"),
+    ] {
+        assert_eq!(as_configured(Path::new(given)), Path::new(want));
+    }
+}
+
 fn approved_sources(c: &Candidate, permit: &Permit) -> Result<Vec<PathBuf>> {
     let ids = match &permit.scope {
         PermitScope::Approved(ids) => ids,
@@ -669,7 +689,7 @@ fn approved_sources(c: &Candidate, permit: &Permit) -> Result<Vec<PathBuf>> {
                 "approved entry source must be absolute: {id}"
             )));
         }
-        sources.push(entry.source.clone());
+        sources.push(as_configured(&entry.source));
     }
     Ok(sources)
 }

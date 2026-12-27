@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, toNamespacedPath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildGraph, bundle, cached, hostModules } from "./bundle";
 import type { Entry, Request } from "./model";
@@ -191,7 +191,8 @@ export default async () => ({
     put(join(ext, "both.ts"), "export default 'ts';");
     const modules = join(root, "node_modules");
     pack(join(modules, "sloppy"), { main: "i.js" }, {
-      "i.js": "module.exports = function () { with ({ a: 1 }) { total = a; } return [total, typeof arguments.callee]; };",
+      "i.js": "require('./' + 'dep'); module.exports = function () { with ({ a: 1 }) { total = a; } return [total, typeof arguments.callee]; };",
+      "dep.js": "",
     });
     pack(join(modules, "table"), { main: "i.js" }, {
       "i.js": "exports.names = []; exports.load = () => { require('./locale/' + 'fr'); return exports.names; };",
@@ -203,6 +204,8 @@ export default async () => ({
         "side.js": "globalThis.side = 1;",
       });
     }
+    // The manager passes extended paths on Windows. They break relative requires, so no module may see one.
+    entries[0]!.source = toNamespacedPath(entries[0]!.source);
     const [built] = await bundle(req, entries, hosts);
     expect(compile(root, [built!.bundle])()[0]).toEqual({
       sloppy: [1, "function"], table: ["fr"], first: "js", names: ["TimeoutError", "TimeoutError"],
@@ -213,7 +216,7 @@ export default async () => ({
     extension("two", 'export default async (name: string) => import("./tools/" + name);');
     const graph = await buildGraph([entries[1]!.source], hosts);
     expect(graph.failure).toStartWith("unsafe dynamic import: ");
-    expect((await buildGraph([entries[0]!.source], hosts)).dependencies).toContain(join(modules, "table/package.json"));
+    expect((await buildGraph([entries[0]!.source], hosts)).dependencies).toContain(toNamespacedPath(join(modules, "table/package.json")));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

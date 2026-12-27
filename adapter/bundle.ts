@@ -275,7 +275,7 @@ export async function buildGraph(
             return { path };
           }
           if (fromDisk(path)) {
-            return { path: JSON.stringify([importer, path, false]), namespace: "pi-disk" };
+            return { path: JSON.stringify([importer, plain(path), false]), namespace: "pi-disk" };
           }
           if (!isTransformed(path)) return { path };
           // A shared npm file can import a transformed one; that copy belongs to no single extension.

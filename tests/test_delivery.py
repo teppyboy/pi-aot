@@ -328,7 +328,7 @@ class DeliveryContractTests(unittest.TestCase):
                 }
                 removed = s.run([str(installed_exe), "uninstall"], agent="a")
                 self.assertEqual(removed.returncode, 0, removed.stderr)
-                self.assertIn("upstream Pi left untouched", removed.stdout)
+                self.assertIn("Your Pi installation is unchanged.", removed.stdout)
                 self.assertFalse(profile.exists(), "uninstall left profile state behind")
                 self.assertEqual(json.loads(registry_file.read_text(encoding="utf-8")), [])
                 after_upstream = {
@@ -1384,25 +1384,19 @@ def _run_host_acceptance(plan, env=None):
                 raise AcceptanceError("missing scheduled task for enrolled profile")
 
             status_proc = _expect_ok(
-                _run_tool([installed_exe, "status"], env_setup, workspace, 120),
+                _run_tool([installed_exe, "status", "--verbose"], env_setup, workspace, 120),
                 "status",
             )
-            if "profile:" not in status_proc.stdout or "upstream:" not in status_proc.stdout:
+            if profile_id not in status_proc.stdout or str(s.wrapper) not in status_proc.stdout:
                 raise AcceptanceError("status did not report profile and upstream")
 
             rollback_proc = _expect_ok(
                 _run_tool([installed_exe, "rollback"], env_setup, workspace, 300),
                 "rollback",
             )
-            if not any(
-                term in rollback_proc.stdout
-                for term in (
-                    "rolled back",
-                    "rollback",
-                    "no retained generation",
-                    "using official Pi",
-                )
-            ):
+            if not {"Previous build restored", "Using official Pi"} & set(
+                rollback_proc.stdout.splitlines()
+            ) and not rollback_proc.stdout.startswith("Nothing changed."):
                 raise AcceptanceError(
                     f"rollback produced no recognizable result: {rollback_proc.stdout.strip()}"
                 )
@@ -1492,7 +1486,7 @@ def _run_host_acceptance(plan, env=None):
                 _run_tool([installed_exe, "uninstall"], env_setup, workspace, 300),
                 "uninstall",
             )
-            if "upstream Pi left untouched" not in uninstall_proc.stdout:
+            if "Your Pi installation is unchanged." not in uninstall_proc.stdout:
                 raise AcceptanceError("uninstall did not report upstream preservation")
             if profile_state.exists():
                 raise AcceptanceError("uninstall left profile state behind")

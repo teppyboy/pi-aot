@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import sandbox, stage_launcher
+from support import build_result, sandbox, stage_launcher
 
 REVISION = "1.5.1-canary.1+bf1961009"
 
@@ -410,7 +410,10 @@ class FaultsContractTests(unittest.TestCase):
                 timeout=30,
             )
             self.assertNotEqual(rebuild.returncode, 0)
-            self.assertIn("digest mismatch", rebuild.stderr)
+            outcome, detail = build_result(rebuild.stderr)
+            self.assertEqual(outcome, "Failed")
+            self.assertIn("compiler", detail.lower())
+            self.assertIn("pi-aot update-bun", detail)
             self.assertFalse(
                 marker.exists(), "tampered compiler ran during rebuild"
             )
@@ -446,6 +449,8 @@ class FaultsContractTests(unittest.TestCase):
             self.assertEqual(
                 rollback.returncode, 0, rollback.stdout + rollback.stderr
             )
+            self.assertIn("Previous build restored", rollback.stdout.splitlines())
+            self.assertRegex(rollback.stdout, rf"(?m)^  Build +{first}$")
             rolled = self.active(s)
             self.assertEqual(rolled["current"], first)
             self.assertEqual(rolled["previous"], second)
@@ -456,11 +461,12 @@ class FaultsContractTests(unittest.TestCase):
             self.select_compiler(s, second_compiler)
             before_calls = len(self.candidates(s))
             status = s.run(
-                [str(self.launcher), "status"], agent="b", timeout=30
+                [str(self.launcher), "status", "--verbose"], agent="b", timeout=30
             )
             self.assertEqual(status.returncode, 0, status.stderr)
-            self.assertIn("holds: generation=false compiler=true", status.stdout)
-            self.assertIn("rollback hold active", status.stdout)
+            self.assertRegex(status.stdout, r"(?m)^  Holds +build no, compiler yes$")
+            self.assertIn("Compiled build on hold", status.stdout.splitlines())
+            self.assertIn("pi-aot rebuild", status.stdout.splitlines()[-1])
             launch = s.run(
                 [str(self.launcher), "run", "--", "held"],
                 agent="b",
@@ -481,11 +487,12 @@ class FaultsContractTests(unittest.TestCase):
             recovered = self.active(s)
             self.assertEqual(recovered["current"], second)
             status = s.run(
-                [str(self.launcher), "status"], agent="b", timeout=30
+                [str(self.launcher), "status", "--verbose"], agent="b", timeout=30
             )
             self.assertEqual(status.returncode, 0, status.stderr)
-            self.assertIn("holds: generation=false compiler=false", status.stdout)
-            self.assertNotIn("rollback hold active", status.stdout)
+            self.assertRegex(status.stdout, r"(?m)^  Holds +build no, compiler no$")
+            self.assertIn("Compiled build active", status.stdout.splitlines())
+            self.assertTrue(status.stdout.splitlines()[-1].startswith("Nothing to do."))
 
     def test_kill(self):
         with self.subTest("interrupt before pointer swap"):

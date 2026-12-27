@@ -7,7 +7,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import PI_VERSION, sandbox, stage_launcher
+from support import (
+    DURATION, PI_VERSION, RISK, build_result, flat, profile_id, sandbox, screen, stage_launcher,
+)
 
 REVISION = "1.5.1-canary.1+bf1961009"
 
@@ -419,19 +421,6 @@ sys.exit(0)
 '''
 
 
-def profile_id(install_root, agent_dir):
-    parts = [
-        str(Path(install_root).resolve()).encode(),
-        str(Path(agent_dir).resolve()).encode(),
-    ]
-    digest = hashlib.sha256()
-    digest.update(b"pi-aot-profile-v1")
-    for part in parts:
-        digest.update(len(part).to_bytes(8, "big"))
-        digest.update(part)
-    return digest.hexdigest()
-
-
 class Harness:
     def __init__(self, s):
         self.s = s
@@ -538,14 +527,21 @@ class Harness:
             if line.strip()
         ]
 
-    def setup(self, answer="y"):
-        args = [str(self.s.mock_tty), "--input", answer, "--", str(self.launcher)]
-        args += ["setup", "--upstream", str(self.s.wrapper)]
-        return self.s.run(args, agent="a", timeout=60, NO_COLOR="1")
+    def terminal(self, *command, answer="y", size="80x24", early="", **env):
+        """Run on a terminal of its own. Without TERM it only supports plain lines."""
+        args = [str(self.s.mock_tty), "--input", answer, "--early", early, "--size", size, "--"]
+        proc = subprocess.run([*args, *map(str, command)], cwd=self.s.work, capture_output=True,
+                              env=self.s.env("a", **env), timeout=60)
+        # Text mode would turn each carriage return into a new line.
+        proc.stdout, proc.stderr = proc.stdout.decode(), proc.stderr.decode()
+        return proc
 
-    def rebuild(self, answer="y"):
-        args = [str(self.s.mock_tty), "--input", answer, "--", str(self.launcher), "rebuild"]
-        return self.s.run(args, agent="a", timeout=60, NO_COLOR="1")
+    def setup(self, answer="y", **options):
+        return self.terminal(self.launcher, "setup", "--upstream", self.s.wrapper,
+                             answer=answer, **options)
+
+    def rebuild(self, answer="y", **options):
+        return self.terminal(self.launcher, "rebuild", answer=answer, **options)
 
     def rollback(self):
         return self.s.run([str(self.launcher), "rollback"], agent="a", timeout=60)
@@ -579,37 +575,53 @@ class Harness:
 
 class CacheContractTests(unittest.TestCase):
     def assert_build(self, output, outcome, count=None):
-        finals = re.findall(r"(?m)^[ \t]*(Ready|Reused|Pending|Official|Failed)\b(.*)$", output)
-        self.assertEqual([name for name, _ in finals], [outcome], output)
-        detail = finals[0][1]
-        self.assertRegex(detail, r"\d\s*(?:ms|s)\b")
+        got, detail = build_result(output)
+        self.assertEqual(got, outcome, output)
         if count is not None:
-            self.assertRegex(detail, rf"\b{count} embedded\b")
+            self.assertEqual(detail, f"{count} extension{'' if count == 1 else 's'} compiled in")
+        return detail
+
+    def assert_declined(self, output, reason="Test declined"):
+        self.assertTrue(self.assert_build(output, "Not activated").startswith(reason), output)
+        for text in ("Extensions match official Pi", "Activated the build"):
+            self.assertNotIn(text, output)
+
+    def assert_steps(self, output, *steps):
+        """Each step completes once, in order, on a line that ends with its duration."""
+        cursor = 0
+        for step in steps:
+            found = re.findall(rf"(?m)^[^\w\n]*{re.escape(step)} {DURATION}[ \r]*$", output)
+            self.assertEqual(len(found), 1, f"{step}:\n{output}")
+            cursor = output.index(found[0], cursor) + len(found[0])
 
     def test_build_transcript(self):
         with sandbox() as s:
             h = Harness(s)
             output = h.setup_ok().stdout
-            self.assert_build(output, "Ready", 3)
-            cursor = 0
-            for label in ("Prepare", "Compile", "Smoke", "Consent", "Approve this probe? [y/N] ",
-                          "Validate", "Activate", "Ready"):
-                cursor = output.index(label, cursor) + len(label)
+            self.assert_build(output, "Build active", 3)
+            self.assert_steps(output, f"Pi {PI_VERSION}, 3 extensions", "Bundled 3 extensions",
+                              "Compiled Pi", "Extensions match official Pi")
+            before, question, after = output.partition("Run this test? [y/N] ")
+            self.assertTrue(question, output)
+            self.assertNotIn("Run this test?", after)
+            self.assertIn("Compiled Pi", before)
+            self.assertIn("Extensions match official Pi", after)
+            self.assertIn(RISK, flat(before))
+            self.assertRegex(flat(before), r"Local\W+ext-a, ext-b, global-sentinel\b")
             self.assertNotIn("global:", output)
-            self.assertNotIn("Local  extensions/", output)
-            self.assertIn("Local = extensions/", output)
-            for name in ("Local", str(h.agent_dir), "extensions/", "ext-a/index.js", "ext-b/index.js"):
-                self.assertIn(name, output)
             self.assertNotIn("pi-aot trace", output)
-            self.assert_build(h.setup_ok().stdout, "Reused", 3)
+            reused = h.setup_ok().stdout
+            self.assert_build(reused, "Build already active", 3)
+            self.assertNotIn("Compiled Pi", reused)
             rebuilt = h.rebuild().stdout
-            self.assertNotIn("Approve this probe?", rebuilt)
-            self.assertIn("Validate", rebuilt)
-            self.assert_build(rebuilt, "Ready", 3)
+            self.assertNotIn("Run this test?", rebuilt)
+            self.assert_steps(rebuilt, "Compiled Pi", "Extensions match official Pi")
+            self.assert_build(rebuilt, "Build active", 3)
             h.set_control(bad_anchor=True)
             failed = h.rebuild()
             self.assertEqual(failed.returncode, 1)
             self.assert_build(failed.stdout, "Failed")
+            self.assertNotIn("Extensions match official Pi", failed.stdout)
 
     def test_trace_streams(self):
         with sandbox() as s:
@@ -620,9 +632,11 @@ class CacheContractTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "")
             self.assertNotIn("\x1b", proc.stderr)
-            self.assert_build(proc.stderr, "Ready", 3)
+            self.assert_build(proc.stderr, "Build active", 3)
             trace = [line for line in proc.stderr.splitlines() if line.startswith("pi-aot trace")]
             self.assertTrue(trace, proc.stderr)
+            for line in trace:
+                self.assertRegex(line, r"^pi-aot trace command=rebuild phase=\w+ duration_ms=\d+ next=\w+ elapsed_ms=\d+$")
             self.assertRegex("\n".join(trace), r"phase=Compile duration_ms=\d+ next=Smoke")
             for secret in (str(s.root), "global-sentinel", "secret-canary", h.pid):
                 self.assertNotIn(secret, proc.stderr)
@@ -639,38 +653,142 @@ class CacheContractTests(unittest.TestCase):
                              '"id": "rpc-canary", "success": true, "data": {"commands": []}}\n')
             self.assertNotIn("canary", rpc.stderr)
 
+    def assert_screen(self, output, columns):
+        """Replay a framed run: everything fits, and the spinner and choices leave nothing behind."""
+        rows = screen(output, columns)
+        shown = "\n".join(rows)
+        self.assertNotRegex(shown, "[\u25d0-\u25d3\ufffd]")
+        self.assertNotRegex(shown, r"Yes\s+/")
+        for doing in ("Checking", "Bundling", "Compiling", "Starting the", "Testing extensions", "Activating"):
+            self.assertNotIn(doing, shown)
+        frame = [row for row in rows if row]
+        self.assertTrue(frame[0].startswith("\u250c"), shown)
+        end = next((i for i, row in enumerate(frame) if row[0] == "\u2514"), None)
+        if end is None:
+            self.fail(shown)
+        self.assertTrue(all(row[0] in "\u2502\u251c\u25c6\u25c7\u25cf\u25b2\u25a0" for row in frame[1:end]), shown)
+        self.assertTrue(all(row.startswith("   ") for row in frame[end + 1:]), shown)
+        self.assertLessEqual(output.rfind("\x1b[?25l"), output.rfind("\x1b[?25h"), "cursor left hidden")
+        return shown
+
     def test_terminal_policy(self):
         with sandbox() as s:
             h = Harness(s)
             h.setup_ok()
-            for term, no_color, color in (("xterm", "", True), ("dumb", "", False), ("xterm", "1", False)):
-                with self.subTest(term=term, no_color=no_color):
-                    proc = s.run([str(s.mock_tty), "--", str(h.launcher), "rebuild"],
-                                 agent="a", TERM=term, NO_COLOR=no_color, COLUMNS=32)
-                    self.assertEqual(proc.returncode, 0, proc.stdout)
-                    plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
-                    self.assertEqual(plain != proc.stdout, color)
-                    self.assertNotIn("\x1b", plain)
-                    self.assert_build(plain, "Ready", 3)
-            status = s.run([str(h.launcher), "status"], agent="a", TERM="xterm", COLUMNS=32)
-            self.assertEqual(status.returncode, 0, status.stderr)
-            self.assertNotIn("\x1b", status.stdout)
-            self.assertNotRegex(status.stdout, r"(?m)^upstream:.* (?:executable|package|version)=")
-            self.assertIn(str(s.wrapper), status.stdout)
+            color = re.compile(r"\x1b\[[0-9;]*m")
+            for size in ("90x24", "45x24"):
+                columns = int(size.partition("x")[0])
+                for no_color in ("", "1"):
+                    env = dict(size=size, TERM="xterm-256color", LANG="C.UTF-8", NO_COLOR=no_color)
+                    with self.subTest(command="rebuild", size=size, no_color=no_color):
+                        proc = h.rebuild(**env)
+                        self.assertEqual(proc.returncode, 0, proc.stdout)
+                        self.assertEqual(bool(color.search(proc.stdout)), not no_color)
+                        shown = self.assert_screen(proc.stdout, columns)
+                        self.assertIn("Pi AOT rebuild", shown)
+                        self.assert_steps(shown, "Compiled Pi", "Extensions match official Pi")
+                        self.assertRegex(flat(shown), rf"Build active\.? 3 extensions compiled in, {DURATION}$")
+                    with self.subTest(command="status", size=size, no_color=no_color):
+                        proc = h.terminal(h.launcher, "status", **env)
+                        self.assertEqual(proc.returncode, 0, proc.stdout)
+                        self.assertEqual(bool(color.search(proc.stdout)), not no_color)
+                        self.assertNotRegex(color.sub("", proc.stdout), "\x1b")
+                        shown = flat(self.assert_screen(proc.stdout, columns))
+                        for text in ("Compiled build active", "3 extensions compiled in", "Nothing to do."):
+                            self.assertIn(text, shown)
+            for env in (dict(TERM="dumb", LANG="C.UTF-8"), dict(TERM="xterm-256color", LANG="C")):
+                with self.subTest(env=env):
+                    rebuilt = h.rebuild(size="45x24", **env).stdout
+                    self.assert_build(rebuilt, "Build active", 3)
+                    status = h.terminal(h.launcher, "status", size="45x24", **env).stdout
+                    self.assertIn("Compiled build active", status.splitlines())
+                    self.assertNotRegex(rebuilt + status, "[\x1b\u2500-\u25ff]")
+
+    def test_status(self):
+        with sandbox() as s:
+            h = Harness(s)
+            missing = h.status()
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            self.assertIn("No compiled build", missing.stdout.splitlines())
+            self.assertRegex(missing.stdout.splitlines()[-1], r"pi-aot (setup|rebuild)")
+            h.setup_ok()
+            # A pipe stays plain however capable the terminal is.
+            status = s.run([str(h.launcher), "status"], agent="a", TERM="xterm-256color",
+                           LANG="C.UTF-8", COLUMNS=45)
+            self.assertEqual((status.returncode, status.stderr), (0, ""))
+            lines = status.stdout.splitlines()
+            self.assertIn("Compiled build active", lines)
+            self.assertIn("3 extensions compiled in", lines)
+            self.assertTrue(lines[-1].startswith("Nothing to do."), status.stdout)
+            self.assertNotRegex(status.stdout, "[\x1b\u2500-\u25ff]")
+            self.assertRegex(status.stdout, r"(?m)^  Local +ext-a, ext-b, global-sentinel$")
+            for private in (h.pid, "global:", hashlib.sha256(h.synth_bun.read_bytes()).hexdigest()):
+                self.assertNotIn(private, status.stdout)
+            current = json.loads((h.state_root / "active.json").read_text())["current"]
+            verbose = s.run([str(h.launcher), "status", "--verbose"], agent="a").stdout
+            for label, value in (("Build", current), ("Profile ID", h.pid), ("Holds", "build no, compiler no"),
+                                 ("Digest", hashlib.sha256(h.synth_bun.read_bytes()).hexdigest()),
+                                 ("Executable", str(s.wrapper))):
+                self.assertRegex(verbose, rf"(?m)^  {label} +{re.escape(value)}$")
+            self.assertTrue(verbose.splitlines()[-1].startswith("Nothing to do."), verbose)
+
+    def test_consent_answers(self):
+        """Ask on the controlling terminal even with every standard stream redirected."""
+        redirect = 'exec "$0" setup --upstream "$1" < "$2" > "$3" 2> "$4"'
+        framed = dict(TERM="xterm-256color", LANG="C.UTF-8")
+        with sandbox() as s:
+            h = Harness(s)
+            stdin, stdout, stderr = (s.root / name for name in ("in", "out", "err"))
+            stdin.write_text("y\n")
+            consent = h.state_root / "consent.json"
+
+            def ask(answer, env, **options):
+                proc = h.terminal("sh", "-c", redirect, h.launcher, s.wrapper, stdin, stdout, stderr,
+                                  answer=answer, size="45x24", **env, **options)
+                self.assertEqual(proc.returncode, 0, stderr.read_text())
+                self.assertEqual(stdout.read_text(), "")
+                self.assertNotRegex(stderr.read_text(), "[\x1b\u2500-\u25ff]")
+                shown = flat("\n".join(screen(proc.stdout, 45)) if env is framed else proc.stdout)
+                self.assertEqual(shown.count("Run this test?"), 1, shown)
+                self.assertIn(RISK, shown)
+                for name in ("ext-a", "ext-b", "global-sentinel"):
+                    self.assertIn(name, shown)
+                return shown
+
+            for env in (framed, dict(TERM="dumb")):
+                for answer in ("n", "\n", "\x03", "\x04", *([] if env is framed else ["yn", "maybe"])):
+                    with self.subTest(term=env["TERM"], answer=answer):
+                        shown = ask(answer, env)
+                        self.assert_declined(stderr.read_text())
+                        self.assertFalse(consent.exists())
+                        if env is framed:
+                            self.assertRegex(shown, r"Run this test\? No\b")
+                with self.subTest(term=env["TERM"], early="y"):
+                    ask("n", env, early="y\n")
+                    self.assert_declined(stderr.read_text())
+                    self.assertFalse(consent.exists())
+                with self.subTest(term=env["TERM"], answer="y"):
+                    shown = ask("y", env)
+                    self.assert_build(stderr.read_text(), "Build active", 3)
+                    self.assertTrue(consent.is_file())
+                    if env is framed:
+                        self.assertRegex(shown, r"Run this test\? Yes\b")
+                consent.unlink()
+                h.append(h.agent_dir / "extensions/global-sentinel.ts", "\n// ask again\n")
+
+            # The whole exchange on one terminal, with the spinner paused around the question.
+            shown = self.assert_screen(h.setup("y", size="45x24", **framed).stdout, 45)
+            self.assertRegex(flat(shown), r"Run this test\? Yes .*Extensions match official Pi")
 
     def test_default_refusal(self):
         with sandbox() as s:
             h = Harness(s)
-            for answer in ("\n", "\x04"):
-                proc = h.setup(answer)
-                self.assertEqual(proc.returncode, 0, proc.stdout)
-                self.assert_build(proc.stdout, "Pending")
-                self.assertFalse((h.state_root / "consent.json").exists())
             proc = subprocess.run([h.launcher, "rebuild"], cwd=s.work, env=s.env("a"),
                                   start_new_session=True, input="y\n", text=True,
                                   capture_output=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assert_build(proc.stderr, "Pending")
+            self.assert_declined(proc.stderr, "Testing needs a terminal. Run pi-aot rebuild in one")
+            self.assertNotIn("Run this test?", proc.stdout + proc.stderr)
             self.assertFalse((h.state_root / "consent.json").exists())
 
     def test_counts(self):
@@ -679,8 +797,8 @@ class CacheContractTests(unittest.TestCase):
             h.setup_ok()
             self.assertEqual(h.compile_count(), 1, "initial setup compiles once")
             reused = h.setup_ok()
-            self.assertRegex(reused.stdout, r"Reused.*3 embedded")
-            self.assertNotIn("Compile", reused.stdout)
+            self.assert_build(reused.stdout, "Build already active", 3)
+            self.assertNotIn("Compiled Pi", reused.stdout)
             self.assertEqual(len(h.prepare_events()), 1)
 
             h.reset_logs()
@@ -757,23 +875,34 @@ class CacheContractTests(unittest.TestCase):
             self.assertNotEqual(removed, updated)
             self.assertEqual(h.compile_count(), 1)
 
+    def assert_runtime_only(self, h):
+        """One extension left out is reported, and it needs no action."""
+        status = h.status()
+        self.assertEqual(status.returncode, 0, status.stderr)
+        compiled, title, runtime = status.stdout.partition("1 extension loads at runtime")
+        if not title:
+            self.fail(status.stdout)
+        self.assertIn("2 extensions compiled in", compiled)
+        self.assertNotIn("ext-b", compiled)
+        self.assertIn("ext-b", runtime)
+        self.assertTrue(status.stdout.splitlines()[-1].startswith("Nothing to do."), status.stdout)
+        verbose = h.s.run([str(h.launcher), "status", "--verbose"], agent="a").stdout
+        self.assertIn("automatic", verbose.lower())
+        self.assertIn("extensions/ext-b/index.js", verbose)
+
     def test_unchanged_and_runtime_only(self):
         with sandbox() as s:
             h = Harness(s)
             h.set_control(attributed_failure="ext-b", persistent=False)
-            proc = h.setup_ok()
-            self.assert_build(proc.stdout, "Ready", 2)
+            proc = h.setup(PI_AOT_TRACE="1")
+            self.assertEqual(proc.returncode, 0, proc.stdout)
+            self.assert_build(proc.stdout, "Build active", 2)
             self.assertEqual(h.compile_count(), 1)
             self.assertEqual(len(h.prepare_events()), 2, "setup excluded one runtime-only entry")
-            # The mock terminal merges both streams.
-            self.assertRegex(
-                proc.stdout + proc.stderr,
-                r"(?s)Prepare.*Retry.*Compile.*Smoke.*Consent.*Validate.*Activate.*Ready.*2 embedded",
-            )
-            status = h.status()
-            self.assertEqual(status.returncode, 0, status.stderr)
-            self.assertIn("automatic", status.stdout)
-            self.assertIn("ext-b", status.stdout)
+            phases = re.findall(r" next=(\w+)", proc.stdout)
+            wanted = ["Prepare", "Retry", "Compile", "Smoke", "Consent", "Validate", "Activate"]
+            self.assertEqual([phase for phase in phases if phase in wanted], wanted, proc.stdout)
+            self.assert_runtime_only(h)
 
             h.reset_logs()
             before = h.token()
@@ -796,9 +925,7 @@ class CacheContractTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(len(h.prepare_events()), 2, "changed runtime-only entry retries once")
             self.assertEqual(h.compile_count(), 1, "changed runtime-only entry recompiles once")
-            status = h.status()
-            self.assertIn("automatic", status.stdout)
-            self.assertIn("ext-b", status.stdout)
+            self.assert_runtime_only(h)
 
     def test_metadata_preserved_and_rebuild(self):
         with sandbox() as s:
@@ -970,9 +1097,9 @@ class CacheContractTests(unittest.TestCase):
             h.reset_logs()
             proc = h.setup("y")
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertRegex(proc.stdout, r"(?s)Validate.*Official.*validation could not verify")
-            self.assertNotIn("Activate", proc.stdout)
-            self.assert_build(proc.stdout, "Official")
+            self.assert_build(proc.stdout, "Using official Pi")
+            self.assertNotIn("Extensions match official Pi", proc.stdout)
+            self.assertNotIn("Activated the build", proc.stdout)
             self.assertEqual(h.compile_count(), 1, "candidate built before unlocalized probe failure")
             self.assertTrue((h.state_root / "pending.json").is_file())
             candidate = h.read_log(h.candidate_log)
@@ -990,11 +1117,9 @@ class CacheContractTests(unittest.TestCase):
             h = Harness(s)
             refused = h.setup("n")
             self.assertEqual(refused.returncode, 0, refused.stderr)
-            self.assertIn("Pending", refused.stdout)
-            self.assertNotIn("Activate", refused.stdout)
-            self.assert_build(refused.stdout, "Pending")
-            self.assertIn("not a sandbox", refused.stdout)
-            self.assertIn("Approve this probe?", refused.stdout)
+            self.assert_declined(refused.stdout)
+            self.assertIn(RISK, flat(refused.stdout))
+            self.assertIn("Run this test? [y/N] ", refused.stdout)
             self.assertEqual(h.compile_count(), 1)
             self.assertTrue((h.state_root / "pending.json").is_file())
             self.assertFalse((h.state_root / "consent.json").is_file())
@@ -1005,7 +1130,9 @@ class CacheContractTests(unittest.TestCase):
             h.reset_logs()
             approved = h.setup("y")
             self.assertEqual(approved.returncode, 0, approved.stderr)
-            self.assertRegex(approved.stdout, r"(?s)Validate.*Activate.*Ready.*3 embedded")
+            self.assertIn("Run this test? [y/N] ", approved.stdout)
+            self.assert_steps(approved.stdout, "Extensions match official Pi")
+            self.assert_build(approved.stdout, "Build active", 3)
             self.assertEqual(h.compile_count(), 1)
             self.assertFalse((h.state_root / "pending.json").is_file())
             self.assertTrue((h.state_root / "consent.json").is_file())
@@ -1042,7 +1169,9 @@ class CacheContractTests(unittest.TestCase):
             h.reset_logs()
             proc = h.rollback()
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("previous generation no longer matches current inputs", proc.stdout)
+            self.assertIn("Using official Pi", proc.stdout.splitlines())
+            self.assertIn("no longer matches", proc.stdout)
+            self.assertIsNone(json.loads((h.state_root / "active.json").read_text())["current"])
             self.assertEqual(h.events(), [], "rollback after removal starts no Bun")
 
             h.reset_logs()

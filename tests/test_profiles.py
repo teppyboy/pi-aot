@@ -1,11 +1,12 @@
 import hashlib
 import json
-import re
 import shlex
 import subprocess
 import unittest
 
-from support import PI_VERSION, sandbox, stage_launcher
+from support import (
+    PI_VERSION, RISK, build_result, flat, profile_id, sandbox, stage_launcher,
+)
 
 BUN_REVISION = "1.5.1-canary.1+bf1961009"
 
@@ -289,17 +290,11 @@ class Harness:
         )
         self.official = official
 
-    def status(self, agent):
-        return self.s.run([str(self.launcher), "status"], agent=agent)
+    def status(self, agent, *args):
+        return self.s.run([str(self.launcher), "status", *args], agent=agent)
 
     def profile_id(self, agent):
-        proc = self.status(agent)
-        if proc.returncode != 0:
-            raise AssertionError(f"status failed: {proc.stdout}\n{proc.stderr}")
-        match = re.search(r"^profile:\s+([0-9a-f]{64})\b", proc.stdout, re.M)
-        if match is None:
-            raise AssertionError(f"status did not name a profile:\n{proc.stdout}")
-        return match.group(1)
+        return profile_id(self.s.install_root, self.s.agents[agent])
 
     def state_root(self):
         return self.s.home / ".local" / "share" / "pi-aot"
@@ -390,19 +385,27 @@ class Harness:
 class ProfilesContractTests(unittest.TestCase):
     def assert_prompt(self, text, entry):
         self.assertIn(entry, text)
-        lower = text.lower()
-        self.assertIn("not a sandbox", lower)
-        self.assertIn("filesystem", lower)
-        self.assertIn("network", lower)
-        self.assertEqual(text.count("Approve this probe? [y/N] "), 1)
+        self.assertIn(RISK, flat(text))
+        self.assertEqual(text.count("Run this test? [y/N] "), 1)
+
+    def assert_attention(self, h, command):
+        """Status needs an action, names it last and shows none of the recorded text."""
+        status = h.status("a")
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        last = status.stdout.splitlines()[-1]
+        self.assertFalse(last.startswith("Nothing to do."), status.stdout)
+        self.assertIn(command, last)
+        self.assertNotIn("private-marker", status.stdout + h.status("a", "--verbose").stdout)
 
     def test_empty_scope(self):
         with sandbox() as s:
             h = Harness(s)
             proc = h.setup("b")
             self.assertEqual(proc.returncode, 0, proc.stdout)
-            self.assertNotIn("Approve this probe?", proc.stdout)
-            self.assertRegex(proc.stderr, r"(?m)^\s*Ready\b.*\b0 embedded\b")
+            self.assertNotIn("Run this test?", proc.stdout + proc.stderr)
+            self.assertEqual(build_result(proc.stderr), ("Build active", "0 extensions compiled in"))
+            verbose = h.status("b", "--verbose").stdout
+            self.assertRegex(verbose, rf"(?m)^  Profile ID +{h.profile_id('b')}$")
             self.assertFalse((h.profile_state("b") / "consent.json").exists())
 
     def test_siblings(self):
@@ -412,10 +415,10 @@ class ProfilesContractTests(unittest.TestCase):
             entry_b = h.make_entry("b", "synthetic-b.ts")
             setup_a = h.setup("a", interactive="y")
             self.assertEqual(setup_a.returncode, 0, setup_a.stdout + setup_a.stderr)
-            self.assert_prompt(setup_a.stdout, entry_a.name)
+            self.assert_prompt(setup_a.stdout, entry_a.stem)
             setup_b = h.setup("b", interactive="y")
             self.assertEqual(setup_b.returncode, 0, setup_b.stdout + setup_b.stderr)
-            self.assert_prompt(setup_b.stdout, entry_b.name)
+            self.assert_prompt(setup_b.stdout, entry_b.stem)
 
             before = h.launch("b", "--print", "b-before")
             self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
@@ -538,7 +541,7 @@ class ProfilesContractTests(unittest.TestCase):
         h.make_entry("b", "synthetic-entry-b.ts")
         setup_a = h.setup("a", interactive="y")
         self.assertEqual(setup_a.returncode, 0, setup_a.stdout + setup_a.stderr)
-        self.assert_prompt(setup_a.stdout, "synthetic-entry-a.ts")
+        self.assert_prompt(setup_a.stdout, "synthetic-entry-a")
         self.assertTrue(all(path.is_file() for path in task_files))
         self.assertTrue(ownership.is_file())
         self.assertEqual(
@@ -549,7 +552,7 @@ class ProfilesContractTests(unittest.TestCase):
 
         setup_b = h.setup("b", interactive="y")
         self.assertEqual(setup_b.returncode, 0, setup_b.stdout + setup_b.stderr)
-        self.assert_prompt(setup_b.stdout, "synthetic-entry-b.ts")
+        self.assert_prompt(setup_b.stdout, "synthetic-entry-b")
         self.assertTrue(all(path.is_file() for path in task_files))
         self.assertEqual(
             len([line for line in h.systemctl_events() if "enable" in line]),
@@ -641,6 +644,9 @@ class ProfilesContractTests(unittest.TestCase):
             "last uninstall removes the shared daily task",
         )
         self.assertFalse(shim_file.exists(), "last uninstall removes the owned shim")
+        for title in ("Profile removed", "Shim removed", "PATH entry removed"):
+            self.assertNotIn(title, removed_a.stdout.splitlines()[1:])
+            self.assertIn(title, removed_b.stdout.splitlines())
         self.assertEqual(snapshot_foreign(), before_foreign)
 
     def test_profiles(self):
@@ -663,7 +669,7 @@ class ProfilesContractTests(unittest.TestCase):
             entry = h.make_symlink_entry("a", target_one)
             setup = h.setup("a", interactive="y")
             self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
-            self.assert_prompt(setup.stdout, entry.name)
+            self.assert_prompt(setup.stdout, entry.stem)
             state = h.profile_state("a")
             consent = state / "consent.json"
             self.assertTrue(consent.is_file())
@@ -699,13 +705,11 @@ class ProfilesContractTests(unittest.TestCase):
                     for e in h.candidate_events()
                 )
             )
-            status = h.status("a")
-            self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
-            self.assertIn("pending: present", status.stdout)
+            self.assert_attention(h, "pi-aot rebuild")
 
             rebuilt = h.rebuild("a", "y")
             self.assertEqual(rebuilt.returncode, 0, rebuilt.stdout + rebuilt.stderr)
-            self.assert_prompt(rebuilt.stdout, entry.name)
+            self.assert_prompt(rebuilt.stdout, entry.stem)
             self.assertFalse((state / "pending.json").exists())
             self.assertNotEqual(consent.read_bytes(), consent_before)
             cleared = h.launch("a", "--print", "after-rebuild")
@@ -728,23 +732,23 @@ class ProfilesContractTests(unittest.TestCase):
             target = dict(path=str(path), revision=revision, digest=digest)
             pending = state / "pending-compiler.json"
             pending.write_text("{}")
-            self.assertIn("pending compiler: invalid", h.status("a").stdout)
+            self.assert_attention(h, "pi-aot update-bun")
             pending.write_text(json.dumps(target))
-            self.assertIn("pending compiler: verified", h.status("a").stdout)
+            self.assert_attention(h, "pi-aot rebuild")
             h.make_entry("a", "synthetic-changed.ts")
             denied = h.setup("a", interactive="n")
             self.assertEqual(denied.returncode, 0, denied.stdout + denied.stderr)
             self.assertEqual(json.loads(selected.read_text()), original)
             self.assertEqual(json.loads(pending.read_text()), target)
-            self.assertIn("probe approval required", h.status("a").stdout)
+            self.assertEqual(build_result(denied.stdout)[0], "Not activated")
+            self.assert_attention(h, "pi-aot rebuild")
             record = state / "pending.json"
             data = json.loads(record.read_text())
             data["reason"] = "private-marker\x1b[31m"
             record.write_text(json.dumps(data))
-            self.assertIn("validation incomplete", h.status("a").stdout)
-            self.assertNotIn("private-marker", h.status("a").stdout)
+            self.assert_attention(h, "pi-aot rebuild")
             record.write_text("{}")
-            self.assertIn("pending: invalid", h.status("a").stdout)
+            self.assert_attention(h, "pi-aot rebuild")
             retry = h.rebuild("a", "y")
             self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
             self.assertEqual(json.loads(selected.read_text()), target)
@@ -760,7 +764,7 @@ class ProfilesContractTests(unittest.TestCase):
             entry = h.make_entry("a", "synthetic-denied.ts")
             setup = h.setup("a", interactive="n")
             self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
-            self.assert_prompt(setup.stdout, entry.name)
+            self.assert_prompt(setup.stdout, entry.stem)
             state = h.profile_state("a")
             self.assertFalse((state / "consent.json").exists())
             self.assertTrue((state / "pending.json").is_file())
@@ -773,9 +777,7 @@ class ProfilesContractTests(unittest.TestCase):
                 "denied probe ran candidate probe",
             )
 
-            status = h.status("a")
-            self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
-            self.assertIn("pending: present", status.stdout)
+            self.assert_attention(h, "pi-aot rebuild")
             denied = h.launch("a", "--print", "denied")
             self.assertEqual(denied.returncode, 0, denied.stdout + denied.stderr)
             self.assertIn("official:", denied.stdout)

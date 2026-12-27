@@ -429,8 +429,9 @@ class RoutingContractTests(unittest.TestCase):
             with self.subTest("shim-install-run-uninstall"):
                 install = _run(s, [str(LAUNCHER), "shim", "install"])
                 self.assertEqual(install.returncode, 0, install.stderr)
-                self.assertEqual(install.stdout, b"")
-                self.assertIn(b"PATH", install.stderr)
+                self.assertEqual(install.stderr, b"")
+                self.assertIn(b"Shim installed", install.stdout.splitlines())
+                self.assertIn(b"PATH updated", install.stdout.splitlines())
                 shim_dir = _shim_dir(s)
                 shim = shim_dir / "pi"
                 self.assertTrue(shim.is_file())
@@ -447,6 +448,8 @@ class RoutingContractTests(unittest.TestCase):
                 self.assertEqual(via_shim.stderr, direct.stderr)
                 uninstall = _run(s, [str(LAUNCHER), "shim", "uninstall"])
                 self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+                self.assertIn(b"Shim removed", uninstall.stdout.splitlines())
+                self.assertIn(b"PATH entry removed", uninstall.stdout.splitlines())
                 self.assertFalse(shim.exists())
                 self.assertEqual(
                     (shim_dir / "keep.txt").read_text(encoding="utf-8"), "foreign\n"

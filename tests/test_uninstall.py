@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import unittest
 
 from support import sandbox
@@ -109,3 +111,71 @@ class UninstallTests(unittest.TestCase):
             result = s.run([*cmd, "uninstall"], agent="a")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((h.state_root() / "bin/pi").exists())
+
+    def test_shim_path(self):
+        with sandbox() as s:
+            h = Harness(s)
+            self.assertEqual(h.setup("b").returncode, 0)
+            startup = s.home / ".bashrc"
+            shim = h.state_root() / "bin/pi"
+            record = h.state_root() / "shim-path.json"
+            launcher = b'# pi-aot PATH\nexport PATH="$HOME/.local/opt/pi-aot/bin:$PATH"\n'
+
+            def manager(*args):
+                proc = s.run([str(h.launcher), *args], agent="b")
+                self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                return proc.stdout.splitlines()
+
+            def new_terminal():
+                return subprocess.run(["bash", "-ic", "command -v pi"], cwd=s.work, env=s.env(),
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, start_new_session=True,
+                                      text=True, timeout=30).stdout.strip()
+
+            for original in (None, b"", launcher + b"# no final newline"):
+                for remove in (("shim", "uninstall"), ("uninstall",)):
+                    with self.subTest(original=original, remove=remove):
+                        startup.unlink(missing_ok=True)
+                        if original is not None:
+                            startup.write_bytes(original)
+                            startup.chmod(0o640)
+                        self.assertEqual(h.setup("b").returncode, 0)
+                        first = manager("shim", "install")
+                        self.assertIn("Shim installed", first)
+                        self.assertIn("PATH updated", first)
+                        self.assertIn("Open a new terminal", first[-1])
+                        text = startup.read_bytes()
+                        self.assertTrue(text.startswith(original or b""))
+                        self.assertEqual(text.splitlines().count(b"# pi-aot shim PATH"), 1)
+                        self.assertEqual(text.splitlines().count(b"# end pi-aot shim PATH"), 1)
+                        self.assertTrue(record.is_file())
+                        self.assertEqual(new_terminal(), str(shim))
+
+                        again = manager("shim", "install")
+                        self.assertIn("Shim already installed", again)
+                        self.assertEqual(again[-1], "Nothing changed.")
+                        self.assertNotIn("new terminal", "\n".join(again))
+                        self.assertEqual(startup.read_bytes(), text)
+
+                        removed = manager(*remove)
+                        self.assertIn("Shim removed", removed)
+                        self.assertIn("PATH entry removed", removed)
+                        self.assertFalse(shim.exists() or record.exists())
+                        self.assertEqual(startup.read_bytes() if startup.exists() else None, original)
+                        if original is not None:
+                            self.assertEqual(startup.stat().st_mode & 0o777, 0o640)
+                        self.assertEqual(new_terminal(), str(s.wrapper))
+
+            with self.subTest("the user's own entry"):
+                self.assertEqual(h.setup("b").returncode, 0)
+                own = f'export PATH="{shim.parent}:$PATH"\n'.encode()
+                startup.write_bytes(own)
+                active = {"PATH": os.pathsep.join([str(shim.parent), s.env()["PATH"]])}
+                proc = s.run([str(h.launcher), "shim", "install"], agent="b", **active)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertNotIn("PATH updated", proc.stdout)
+                self.assertEqual(startup.read_bytes(), own)
+                self.assertEqual(new_terminal(), str(shim))
+                self.assertNotIn("PATH entry removed", manager("uninstall"))
+                self.assertEqual(startup.read_bytes(), own)
+                self.assertFalse(shim.exists())

@@ -103,6 +103,14 @@ class FixtureContractTests(unittest.TestCase):
             )
             self.assertEqual(tty.returncode, 0, tty.stderr)
             self.assertIn("tty", tty.stdout)
+            size = s.run([str(s.mock_tty), "--size", "45x12", "--input", "y", "--", "sh", "-c", "stty size"])
+            self.assertEqual(size.stdout.strip(), "12 45")
+            ask = "stty size >/dev/null; sleep .1; printf 'Run this test? [y/N] '; read answer; echo got=$answer"
+            for answer, expected in (("y", "got=y"), ("\n", "got="), ("\x04", "got=")):
+                asked = s.run([str(s.mock_tty), "--input", answer, "--", "sh", "-c", ask])
+                self.assertTrue(asked.stdout.rstrip().endswith(expected), asked.stdout)
+            early = s.run([str(s.mock_tty), "--early", "typed\n", "--", "sh", "-c", "read answer; echo got=$answer"])
+            self.assertIn("got=typed", early.stdout)
 
             rpc = s.run(
                 [str(s.rpc_provider)],
@@ -115,6 +123,22 @@ class FixtureContractTests(unittest.TestCase):
             self.assertEqual(reply["result"]["method"], "get_state")
             logged = (s.home / ".pi-fixture" / "rpc.jsonl").read_text()
             self.assertIn("get_state", logged)
+
+    def test_screen_model(self):
+        self.assertEqual(screen("\u25d2 work\r\n\x1b[1A\r\x1b[2Kdone\x1b[0m\r\nend", 20), ["done", "end"])
+        self.assertEqual(screen("abcdef", 4), ["abcd", "ef"])
+        self.assertEqual(screen("abcdef\x1b[1A\r\x1b[J", 4), [""])
+        self.assertEqual(screen("\u6f22\u5b57x", 4), ["\u6f22\u5b57", "x"])
+        for output in ("\x1b[2J", "\x1b]0;title\x07", "\x07"):
+            with self.assertRaises(AssertionError):
+                screen(output, 20)
+
+    def test_build_result(self):
+        final = "Not activated. Test declined, 1m 05s"
+        self.assertEqual(build_result(f"Compiled Pi 0.4s\n{final}\n"), ("Not activated", "Test declined"))
+        for text in ("", f"{final}\nmore", f"{final}\n{final}", "Not activated. Test declined"):
+            with self.assertRaises(AssertionError):
+                build_result(text)
 
 
 if __name__ == "__main__":

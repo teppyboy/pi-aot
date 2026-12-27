@@ -1,15 +1,99 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PI_VERSION = "1.10.0"
+DURATION = r"(?:\d+\.\ds|\d+m \d\ds)"
+RISK = ("Testing runs their code in a temporary profile. It is not a sandbox: "
+        "it can read and change your files and use the network.")
+_FINAL = re.compile(rf"(Build active|Build already active|Not activated|Using official Pi|Failed)"
+                    rf"\. (.+), {DURATION}")
+
+
+def flat(text):
+    """The words of framed or wrapped output on one line."""
+    return " ".join(re.sub("[\u2500-\u257f]", " ", text).split())
+
+
+def build_result(text):
+    """The outcome and its detail. Exactly one result, and nothing after it."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    results = [match for match in map(_FINAL.fullmatch, lines) if match]
+    if len(results) != 1 or results[0].string != lines[-1]:
+        raise AssertionError(f"expected one final result line:\n{text}")
+    return results[0].groups()
+
+
+def screen(output, columns):
+    """What a terminal shows after `output`. Unknown escape codes fail, so they can't hide text."""
+    rows, row, column = [[]], 0, 0
+
+    def put(char, width):
+        nonlocal row, column
+        if column + width > columns:
+            row, column = row + 1, 0
+        while len(rows) <= row:
+            rows.append([])
+        line = rows[row]
+        line.extend(" " * (column + width - len(line)))
+        line[column:column + width] = [char] + [""] * (width - 1)
+        column += width
+
+    for code, char in re.findall(r"\x1b(\[[0-?]*[ -/]*[@-~]|.)|([^\x1b])", output, re.S):
+        if char == "\r":
+            column = 0
+        elif char == "\n":
+            row += 1
+        elif char:
+            width = 0 if unicodedata.combining(char) else 1 + (unicodedata.east_asian_width(char) in "WF")
+            if ord(char) < 32:
+                raise AssertionError(f"unexpected control character {char!r}")
+            if width:
+                put(char, width)
+        elif code[-1] == "m" or code in ("[?25l", "[?25h", "[?2026h", "[?2026l"):
+            pass
+        elif match := re.fullmatch(r"\[(\d*)([ABCDGJK])", code):
+            count, kind = int(match[1] or 0), match[2]
+            while len(rows) <= row:
+                rows.append([])
+            if kind == "A":
+                row = max(0, row - max(1, count))
+            elif kind == "B":
+                row += max(1, count)
+            elif kind == "C":
+                column = min(columns - 1, column + max(1, count))
+            elif kind == "D":
+                column = max(0, column - max(1, count))
+            elif kind == "G":
+                column = max(1, count) - 1
+            elif count == 0:
+                del rows[row][column:]
+                if kind == "J":
+                    del rows[row + 1:]
+            elif kind == "K" and count == 2:
+                rows[row] = []
+            else:
+                raise AssertionError(f"unexpected escape code {code!r}")
+        else:
+            raise AssertionError(f"unexpected escape code {code!r}")
+    return ["".join(line).rstrip() for line in rows]
+
+
+def profile_id(install_root, agent_dir):
+    digest = hashlib.sha256(b"pi-aot-profile-v1")
+    for path in (install_root, agent_dir):
+        part = os.fsencode(os.path.realpath(path))
+        digest.update(len(part).to_bytes(8, "big") + part)
+    return digest.hexdigest()
 
 
 def tree_digest(modules):
@@ -94,6 +178,7 @@ class Sandbox:
     def env(self, agent=None, **extra):
         env = {
             "HOME": str(self.home),
+            "SHELL": "/bin/bash",
             "PATH": os.pathsep.join([str(self.wrapper.parent), str(self.tools), os.defpath]),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "XDG_DATA_HOME": str(self.home / ".local/share"),

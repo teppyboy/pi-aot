@@ -1,8 +1,11 @@
 """Destructive final checks for a disposable hosted qualification profile."""
 
 import json
+import os
+import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from ci.managed import local_act, require_disposable
@@ -27,6 +30,117 @@ def _scheduled(run):
     raise RuntimeError('unsupported scheduler')
 
 
+@contextmanager
+def _startup_file(env, shell, name):
+    """Yield the environment, a reader for the PATH setting, and a new terminal's command."""
+    home = Path(env['HOME'])
+    if home == Path.home():
+        raise RuntimeError('expected a synthetic home')
+    file = home / name
+    file.write_bytes(b'# keep')
+    file.chmod(0o640)
+    # macOS terminals start login shells.
+    flags = '-lic' if sys.platform == 'darwin' else '-ic'
+    child = dict(env, SHELL=shell)
+    yield child, lambda: (file.read_bytes(), file.stat().st_mode), lambda command: ([shell, flags, command], child)
+    file.unlink()
+
+
+@contextmanager
+def _registry(env):
+    """The same for the real user PATH on Windows, restored whatever happens."""
+    if sys.platform != 'win32':
+        raise RuntimeError('Windows registry required')
+    import winreg
+
+    def value(root, key):
+        with winreg.OpenKey(root, key) as handle:
+            try:
+                return winreg.QueryValueEx(handle, 'Path')
+            except FileNotFoundError:
+                return None
+
+    def user():
+        return value(winreg.HKEY_CURRENT_USER, 'Environment')
+
+    def terminal(command):
+        machine = value(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+        path = [os.path.expandvars(item[0]) for item in (machine, user()) if item]
+        # The job's own entries come last. They hold Node and official Pi, never the shim.
+        return ['cmd.exe', '/d', '/c', command], dict(env, PATH=os.pathsep.join([*path, env['PATH']]))
+
+    original = user()
+    try:
+        yield env, user, terminal
+    finally:
+        if user() != original:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment', 0, winreg.KEY_SET_VALUE) as handle:
+                if original is None:
+                    winreg.DeleteValue(handle, 'Path')
+                else:
+                    winreg.SetValueEx(handle, 'Path', 0, original[1], original[0])
+
+
+def verify_shim_path(manager, official, env, run, uninstall=None):
+    """Install the shim, find it from a new terminal and undo it. `uninstall` ends the last round."""
+    require_disposable(env)
+    windows = sys.platform == 'win32'
+    state = Path(env['PI_AOT_HOME'])
+    shim = state / 'bin' / ('pi.cmd' if windows else 'pi')
+    record = state / 'shim-path.json'
+    if windows:
+        settings = [_registry(env)]
+    elif sys.platform == 'darwin':
+        settings = [_startup_file(env, '/bin/bash', '.bash_profile'), _startup_file(env, '/bin/zsh', '.zshrc')]
+    else:
+        settings = [_startup_file(env, '/bin/bash', '.bashrc')]
+    version = run(official, '--version').strip()
+
+    for index, setting in enumerate(settings):
+        with setting as (child, read, terminal):
+            def new_terminal(command):
+                argv, fresh = terminal(command)
+                return run(*argv, env=fresh, start_new_session=True).splitlines()
+
+            def finds_shim():
+                found = new_terminal('where pi' if windows else 'command -v pi')
+                return bool(found) and os.path.normcase(found[0]) == os.path.normcase(shim)
+
+            def install():
+                output = run(manager, 'shim', 'install', env=child)
+                if 'PATH updated' not in output.splitlines() or 'Open a new terminal' not in output:
+                    raise RuntimeError(f'shim install did not report the PATH change: {output}')
+                if not finds_shim() or new_terminal('pi --version')[-1:] != [version]:
+                    raise RuntimeError('a new terminal does not run the shim')
+
+            def restored():
+                if read() != original or record.exists() or shim.exists() or shim.is_symlink():
+                    raise RuntimeError('shim removal did not restore PATH')
+                if finds_shim():
+                    raise RuntimeError('a new terminal still finds the removed shim')
+
+            original = read()
+            if shim.exists():
+                raise RuntimeError('unexpected shim before installation')
+            install()
+            installed = read(), record.read_bytes()
+            if installed[0] == original:
+                raise RuntimeError('shim install did not change the PATH setting')
+            again = run(manager, 'shim', 'install', env=child)
+            if (read(), record.read_bytes()) != installed:
+                raise RuntimeError('second shim install changed PATH')
+            if again.splitlines()[-1] != 'Nothing changed.' or 'new terminal' in again:
+                raise RuntimeError(f'second shim install repeated its notice: {again}')
+            output = run(manager, 'shim', 'uninstall', env=child)
+            if not {'Shim removed', 'PATH entry removed'} <= set(output.splitlines()):
+                raise RuntimeError(f'shim uninstall did not report the removal: {output}')
+            restored()
+            if uninstall and index == len(settings) - 1:
+                install()
+                uninstall(child)
+                restored()
+
+
 def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root: Path):
     require_disposable(env)
     if agent != Path(env['PI_CODING_AGENT_DIR']) or not agent.is_absolute():
@@ -44,10 +158,10 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
                    GIT_CONFIG_COUNT='1', GIT_CONFIG_VALUE_0='https://fixture.invalid/',
                    GIT_CONFIG_KEY_0=f'url.{root.as_uri()}/.insteadOf')
 
-    def run(*args):
-        return subprocess.run(list(args), cwd=root, env=git_env, check=True, timeout=900,
+    def run(*args, env=git_env, **options):
+        return subprocess.run(list(args), cwd=root, env=env, check=True, timeout=900,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              text=True, encoding='utf-8', errors='replace').stdout
+                              text=True, encoding='utf-8', errors='replace', **options).stdout
 
     def commit(version):
         prompt.write_text(version + '\n', encoding='utf-8')
@@ -62,9 +176,9 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
             raise RuntimeError('cannot read active profile') from exc
 
     def ready(stage):
-        status = run(manager, 'status')
+        lines = run(manager, 'status').splitlines()
         current = read_active()['current']
-        if not current or 'recovery: none' not in status.splitlines():
+        if not current or 'Compiled build active' not in lines or not lines[-1].startswith('Nothing to do.'):
             raise RuntimeError(f'{stage}: missing active generation or validation pending')
         return current
 
@@ -97,18 +211,21 @@ def verify_lifecycle(manager: Path, official: Path, agent: Path, env: dict, root
         raise RuntimeError('Pi did not remove the fixture')
 
     expected = ready('after package removal')
-    result = run(manager, 'rollback').strip()
+    result = run(manager, 'rollback')
     record = read_active()
     if record['current'] is None:
-        if not result.endswith('using official Pi'):
+        if 'Using official Pi' not in result.splitlines():
             raise RuntimeError('rollback did not select official Pi')
-    elif record['previous'] != expected or result != f"rolled back to generation {record['current']}":
+    elif (record['previous'] != expected or 'Previous build restored' not in result.splitlines()
+          or not re.search(rf"(?m)^  Build +{re.escape(record['current'])}$", result)):
         raise RuntimeError('rollback did not restore the previous generation')
-    rebuild(manager, root, git_env, require_prompt=False)
+    # Withdraw the stored approval, so this rebuild has to ask again.
+    (active.parent / 'consent.json').unlink(missing_ok=True)
+    rebuild(manager, root, git_env, line=True)
     ready('rebuild')
 
     saved = settings.read_bytes()
-    run(manager, 'uninstall')
+    verify_shim_path(manager, official, git_env, run, lambda child: run(manager, 'uninstall', env=child))
     if scheduled():
         raise RuntimeError('scheduler registration survived uninstall')
     if active.parent.exists() or official.read_bytes() != original or settings.read_bytes() != saved:

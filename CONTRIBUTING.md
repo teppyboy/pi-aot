@@ -104,7 +104,10 @@ the same tarball against npm's SHA-512 integrity value. Each uses a disposable
 managed layout. It tests the bootstrap with local assets, PATH persistence
 (a substitute user registry on Windows), setup, scheduler registration,
 the reviewed 25-extension corpus, local RPC and tool execution, Git updates,
-rollback, rebuild and uninstall. This does not test the public download URLs
+rollback, rebuild and uninstall. It also installs the `pi` shim, finds it from
+a new shell and checks that removal restores the PATH setting. Unix runners use
+a startup file in a synthetic home. Windows runners change the real user `Path`
+value and restore it afterwards. This does not test the public download URLs
 or the upstream installer. Do not run this destructive suite on a workstation.
 The manual candidate workflow only stages synthetic tests.
 

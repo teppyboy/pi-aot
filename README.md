@@ -81,7 +81,9 @@ pi-aot-<target>.zip
 
 For a local install, add `PREFIX/bin` to PATH. Run `pi-aot setup --upstream <path>`. Point it at the official Pi executable. Once the build finishes, check `pi-aot status`.
 
-Use `pi-aot run -- <args>` to try the build without changing what `pi` runs. To make it the default, run `pi-aot shim install` and put the directory it prints first on PATH. On Linux x64, the shim starts the validated build directly if nothing has changed.
+Use `pi-aot run -- <args>` to try the build without changing what `pi` runs. To make it the default, run `pi-aot shim install`, then open a new terminal.
+
+The command puts the shim directory first on your PATH. On Linux and macOS it adds a marked block to your shell startup file. On Windows it changes your user PATH. If it can't edit PATH safely, it prints the step to do yourself. If another `pi` would still run first, it names that file. Running it again changes nothing. On Linux x64, the shim starts the validated build directly if nothing has changed.
 
 If you switch agent directories with `--agent-dir` or `PI_CODING_AGENT_DIR`, run setup once per directory. Until then, those profiles use official Pi.
 
@@ -111,16 +113,22 @@ We tested the Linux x64 ZIP built from [accc1d7](https://github.com/teppyboy/pi-
 
 | Command | Purpose |
 | --- | --- |
-| `pi-aot status` | Check the active build, exclusions and pending approvals. |
+| `pi-aot status` | Show the active build, which extensions are compiled in and what needs attention. |
 | `pi-aot rebuild` | Ignore caches and validate a fresh build. |
 | `pi-aot rollback` | Restore the previous compatible build or use official Pi. |
 | `pi-aot update-bun` | Download and validate a compiler update. |
+| `pi-aot shim install` | Make `pi` start Pi AOT in new terminals. |
+| `pi-aot shim uninstall` | Remove the shim and its PATH entry. |
+
+Run `pi-aot help <command>` for options and an example.
+
+`status` lists the extensions Pi loads at runtime and says why each one isn't compiled in. They still work. The last line says `Nothing to do.` or names the command to run. Add `--verbose` for IDs, digests, full paths and the original reasons.
 
 Install packages and update Pi as usual. Pi AOT checks what changed and rebuilds as needed. Even a small edit to an embedded extension requires recompiling the whole executable.
 
 The scheduled task, `pi-aot daily`, checks Bun without running your extensions.
 
-Setup and rebuild print each step and the final result to stderr. Approving a probe only starts validation. Check the final line to see whether Pi AOT activated the build. Set `NO_COLOR=1` to turn off color.
+Setup, rebuild and update-bun print each completed step and one final result to stderr. Allowing a test doesn't activate the build. Check the final line: `Build active` means Pi AOT will use it. Set `NO_COLOR=1` to turn off color. Pipes, files and terminals with `TERM=dumb` get plain text.
 
 For phase timings, run `PI_AOT_TRACE=1 pi-aot rebuild`. In PowerShell:
 
@@ -133,9 +141,11 @@ Trace is separate from `PI_AOT_DEBUG=1`. Review the full terminal transcript bef
 
 ## Consent
 
-Only approve extensions you trust. Testing an extension runs its code in a temporary profile, which still has access to your files and the network.
+Only allow tests of extensions you trust. Testing runs their code in a temporary profile. It is not a sandbox: it can read and change your files and use the network.
 
-Only interactive `setup` and `rebuild` ask permission to test new or changed extensions. Press Enter to decline. Pi AOT then uses official Pi for that configuration.
+Only `setup` and `rebuild` ask permission to test new or changed extensions. They list the extensions, then ask `Run this test?`. Press `y` to allow it. On a plain terminal, type `y` and press Enter. Enter alone, Ctrl-C and end of input decline. Pi AOT then uses official Pi for that configuration.
+
+The question always uses your terminal, never redirected input. Without a terminal, Pi AOT doesn't run the test and tells you to run `pi-aot rebuild` in one.
 
 ## Trust
 
@@ -151,9 +161,9 @@ Pi AOT needs Pi's JavaScript files, so standalone Pi binaries won't work. Other 
 
 ## Uninstall
 
-Before moving the launcher, run `pi-aot shim uninstall` and take the shim directory off your PATH.
+Before moving the launcher, run `pi-aot shim uninstall`. It removes the shim and the PATH entry that `shim install` added. It leaves entries you added yourself. If you edited the added block, it leaves the block and tells you what to check.
 
-To remove a Pi package, use `pi-aot run -- uninstall <package>`. To remove Pi AOT, run `pi-aot uninstall` for each profile. When you remove the last one, Pi AOT removes its scheduled task and any remaining shim it owns. Uninstall the launcher separately. This leaves Pi and your data intact.
+To remove a Pi package, use `pi-aot run -- uninstall <package>`. To remove Pi AOT, run `pi-aot uninstall` for each profile. When you remove the last one, Pi AOT removes its scheduled task, its shim and the PATH entry it added. Uninstall the launcher separately. This leaves Pi and your data intact.
 
 <details>
 <summary>Contributor notes</summary>

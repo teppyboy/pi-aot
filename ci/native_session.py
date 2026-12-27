@@ -13,19 +13,30 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-PROMPT = 'Approve this probe? [y/N] '
+ESCAPE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+COLOR = re.compile(rb'\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m')
+LINE = re.compile(r'Run this test\? \[y/N\] ')
+# The question is drawn before the choices, so wait for both.
+WIDGET = re.compile(r'Run this test\?\s.*?Yes\s+/\s.*?No', re.S)
+ACTIVE = re.compile(r'Build active\. [1-9]\d* extensions? compiled in, (?:\d+\.\ds|\d+m \d\ds)')
 TOOL = 'latency_min'
 RESULT = 'latency_min: 13.00 ms'
 CALL = 'call_native'
 
 
-def _unix(command, root, env, *, require_prompt=True):
+def _asked(text, line):
+    return (LINE if line else WIDGET).search(ESCAPE.sub('', text))
+
+
+def _unix(command, root, env, *, line=False):
     import pty
     import select
+    import termios
 
     pid, fd = pty.fork()
     if not pid:
         try:
+            termios.tcsetwinsize(0, (40, 100))
             os.chdir(root)
             os.execve(command[0], command, env)  # noqa: S606 - exec the verified manager directly
         finally:
@@ -43,9 +54,9 @@ def _unix(command, root, env, *, require_prompt=True):
                 break
             if not data:
                 break
-            tail = tail[-4096:] + data
-            if not approved and PROMPT.encode() in tail:
-                os.write(fd, b'y\n')
+            tail = tail[-16384:] + data
+            if not approved and _asked(tail.decode(errors='replace'), line):
+                os.write(fd, b'y\n' if line else b'y')
                 approved = True
         else:
             raise TimeoutError('rebuild terminal timed out')
@@ -56,34 +67,40 @@ def _unix(command, root, env, *, require_prompt=True):
     finally:
         os.close(fd)
         _, status = os.waitpid(pid, 0)
-    if status or (require_prompt and not approved):
+    if status or not approved:
         raise RuntimeError(f'rebuild failed or missing consent prompt: {status}: {tail[-2000:]!r}')
     return tail
 
 
-def rebuild(manager, root, env, *, require_prompt=True):
-    env = dict(env, NO_COLOR='1')
+def rebuild(manager, root, env, *, line=False):
+    """Approve one rebuild in the framed prompt, or in the line prompt of a dumb terminal."""
+    env = dict(env, NO_COLOR='1', TERM='dumb' if line else 'xterm-256color')
     if os.name != 'nt':
-        output = _unix([manager, 'rebuild'], root, env, require_prompt=require_prompt)
-        _ready(output)
+        env['LANG'] = 'C.UTF-8'
+        _ready(_unix([manager, 'rebuild'], root, env, line=line), plain=line)
         return
     # A new console hides both the helper traceback and the manager's stderr.
     log = root / 'rebuild.log'
     with log.open('wb') as output:
-        result = subprocess.run([sys.executable, __file__, manager, str(int(require_prompt))],
+        result = subprocess.run([sys.executable, __file__, manager, str(int(line))],
                                 cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=630)
     if result.returncode:
         raise RuntimeError(f'Windows rebuild failed: {log.read_bytes()[-4000:]!r}')
-    _ready(log.read_bytes())
+    _ready(log.read_bytes(), plain=True)
 
 
-def _ready(output):
-    if b'\x1b' in output or not re.search(rb'(?m)^[ \t]*Ready\b[^\n]*\b\d+ embedded\b', output):
-        raise RuntimeError('expected plain Ready result with embedded count')
+def _ready(output, *, plain):
+    """Require activation as the last line. NO_COLOR is always set, and plain output has no codes."""
+    if COLOR.search(output) or (plain and b'\x1b' in output):
+        raise RuntimeError(f'unexpected terminal codes: {output[-2000:]!r}')
+    lines = [line.strip() for line in ESCAPE.sub('', output.decode(errors='replace')).splitlines() if line.strip()]
+    last = lines[-1] if lines else ''
+    if not ACTIVE.fullmatch(last if plain else last.removeprefix('└').strip()):
+        raise RuntimeError(f'expected an active build as the last line: {last!r}')
 
 
-def _windows(manager, require_prompt):
+def _windows(manager, line):
     # Run in a fresh console, never inject input into the caller's console.
     if sys.platform != 'win32':
         raise RuntimeError('Windows console required')
@@ -108,19 +125,20 @@ def _windows(manager, require_prompt):
             while proc.poll() is None and time.monotonic() < deadline:
                 if not kernel.ReadConsoleOutputCharacterW(output, buf, len(buf), 0, c.byref(count)):
                     raise c.WinError(c.get_last_error())
-                if PROMPT in buf[:count.value]:
+                # Rows arrive as one string, padded with spaces to the console width.
+                if _asked(buf[:count.value], line):
                     # INPUT_RECORD: KEY_EVENT, key down, repeat, VK/scan, UTF-16, modifiers.
                     import struct
+                    typed = ((89, 121), (13, 13)) if line else ((89, 121),)
                     keys = b''.join(struct.pack('<H2xiHHHHI', 1, down, 1, vk, 0, ch, 0)
-                                    for vk, ch in ((89, 121), (13, 13)) for down in (1, 0))
-                    if not kernel.WriteConsoleInputW(source, keys, 4, c.byref(count)) or count.value != 4:
+                                    for vk, ch in typed for down in (1, 0))
+                    total = 2 * len(typed)
+                    if not kernel.WriteConsoleInputW(source, keys, total, c.byref(count)) or count.value != total:
                         raise RuntimeError('console input failed')
                     if proc.wait(timeout=max(1, deadline - time.monotonic())):
                         raise RuntimeError('rebuild failed')
                     return
                 time.sleep(.1)
-            if proc.returncode == 0 and not require_prompt:
-                return
             raise RuntimeError(f'missing Windows consent prompt (exit {proc.returncode})')
         finally:
             if proc.poll() is None:

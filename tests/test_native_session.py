@@ -15,19 +15,35 @@ class NativeSession(unittest.TestCase):
     def test_controlling_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             code = '''
-import os
-with open('/dev/tty', 'wb', buffering=0) as tty:
-    tty.write(b'Approve this probe? [y/N] ')
-with open('/dev/tty') as tty:
-    assert tty.readline() == 'y\\n'
+import sys, tty
+line, wanted = sys.argv[1] == 'line', sys.argv[2]
+with open('/dev/tty', 'r+b', buffering=0) as term:
+    if not line:
+        tty.setraw(term)
+    term.write(b'Run this test? [y/N] ' if line else
+               '\\x1b[36m\u25c6\\x1b[39m  Run this test?\\r\\n\u2502  \u25cb Yes \\x1b[2m / \\x1b[0m\u25cf No \\r\\n'.encode())
+    assert term.read(1) == b'y'
+    if line:
+        assert term.read(1) == b'\\n'
+exit(wanted == 'fail')
 '''
-            session._unix([sys.executable, '-c', code], Path(tmp), {'HOME': tmp})
-            with self.assertRaises(RuntimeError):
-                session._unix([sys.executable, '-c', 'pass'], Path(tmp), {'HOME': tmp})
-            session._unix([sys.executable, '-c', code], Path(tmp), {'HOME': tmp}, require_prompt=False)
-            session._unix([sys.executable, '-c', 'pass'], Path(tmp), {'HOME': tmp}, require_prompt=False)
-            with self.assertRaises(RuntimeError):
-                session._unix([sys.executable, '-c', 'exit(1)'], Path(tmp), {'HOME': tmp}, require_prompt=False)
+            def run(source, *args, **options):
+                return session._unix([sys.executable, '-c', source, *args], Path(tmp), {'HOME': tmp}, **options)
+
+            run(code, 'line', '', line=True)
+            run(code, 'widget', '')
+            for source, args in ((code, ('widget', 'fail')), ('pass', ()), ('print("Run this test?")', ()),
+                                 ('exit(1)', ())):
+                with self.assertRaises(RuntimeError):
+                    run(source, *args)
+
+    def test_prompt_forms(self):
+        framed = '\u25c6  Run this test?' + ' ' * 100 + '\u2502  \u25cb Yes  / \u25cf No'
+        self.assertTrue(session._asked(framed, False))
+        self.assertTrue(session._asked('Run this test? [y/N]    ', True))
+        self.assertFalse(session._asked(framed, True))
+        self.assertFalse(session._asked('Run this test? [y/N] ', False))
+        self.assertFalse(session._asked(framed.partition('/')[0], False))
 
     def test_session_with_synthetic_rpc(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,10 +77,18 @@ with open('/dev/tty') as tty:
                 session.verify_session(root / 'manager', root / 'official', agent, env, root)
 
     def test_native_result(self):
-        session._ready(b'Validate\r\nReady  25 embedded  1.2s\r\n')
-        for output in (b'', b'Pending  25 embedded', b'Ready', b'\x1b[32mReady  25 embedded'):
-            with self.assertRaises(RuntimeError):
-                session._ready(output)
+        final = 'Build active. 25 extensions compiled in, 16.9s'
+        session._ready(f'Compiled Pi 9.1s\r\n{final}\r\n'.encode(), plain=True)
+        session._ready(f'\x1b[2K\r\u2502\r\n\u2514  {final}\r\n\x1b[?25h'.encode(), plain=False)
+        for output in ('', final.replace('active', 'already active'), final.replace('25', '0'),
+                       final.replace(' 25 extensions compiled in,', ''), f'{final}\nmore',
+                       'Not activated. Test declined, 3.2s', f'Extensions {final}'):
+            for plain in (True, False):
+                with self.subTest(output=output, plain=plain), self.assertRaises(RuntimeError):
+                    session._ready(output.encode(), plain=plain)
+        for output, plain in ((f'\x1b[2K{final}', True), (f'\u2514  {final}', True), (f'\u2514  \x1b[1;32m{final}', False)):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                session._ready(output.encode(), plain=plain)
 
     def test_dispatch_requires_every_factory_once(self):
         paths = [str(Path('agent', str(i))) for i in range(25)]

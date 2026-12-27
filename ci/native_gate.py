@@ -116,7 +116,7 @@ esac
             raise RuntimeError('setup did not activate Pi or register the scheduler')
         print('Check 25 extensions, RPC, streaming and tool execution', flush=True)
         verify_session(manager, official, agent, env, root / 'session')
-        print('Check package updates, rollback, rebuild and uninstall', flush=True)
+        print('Check package updates, rollback, rebuild, shim PATH and uninstall', flush=True)
         verify_lifecycle(manager, official, agent, env, root / 'lifecycle')
     if local:
         print('Local act only: no release receipt')

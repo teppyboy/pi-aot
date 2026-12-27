@@ -39,7 +39,7 @@ Save the ZIP for your platform and its `.sha256` file in the same directory, `DI
 
 ## Experimental targets
 
-Every v0.1.6 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
+Every v0.1.7 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
 
 The [Unix installer](install/install.sh) requires Python 3.11 or newer. For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
@@ -93,7 +93,7 @@ Review the log before sharing it. It can include local paths and extension detai
 
 ## Benchmarks
 
-These results come from an earlier build and were not repeated for v0.1.6. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
+These results come from an earlier build and were not repeated for v0.1.7. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
 
 | Runtime | Round 1 | Round 2 |
 | --- | ---: | ---: |
@@ -118,7 +118,7 @@ Run `pi-aot help <command>` for options and an example.
 
 `status` lists the extensions Pi loads at runtime and says why each one isn't compiled in. They still work. The last line says `Nothing to do.` or names the command to run. Add `--verbose` for IDs, digests, full paths and the original reasons.
 
-Install packages and update Pi as usual. Pi AOT checks what changed and rebuilds as needed. Even a small edit to an embedded extension requires recompiling the whole executable. To start quickly, a launch rereads only files whose ID, size, write time or change time differ since they were last checked. Other commands reread every file.
+Install packages and update Pi as usual. After `pi install`, `pi remove` or `pi update`, Pi AOT rebuilds what changed and asks before testing it. If you decline, run the command without a terminal or edit an extension yourself, `pi` starts official Pi and reminds you to run `pi-aot rebuild`. Even a small edit to an embedded extension requires recompiling the whole executable. To start quickly, a launch rereads only files whose ID, size, write time or change time differ since they were last checked. Other commands reread every file.
 
 The scheduled task, `pi-aot daily`, checks Bun without running your extensions.
 
@@ -137,7 +137,7 @@ Trace is separate from `PI_AOT_DEBUG=1`. Review the full terminal transcript bef
 
 Only allow tests of extensions you trust. Testing runs their code in a temporary profile. It is not a sandbox: it can read and change your files and use the network.
 
-Only `setup` and `rebuild` ask permission to test new or changed extensions. They list the extensions, then ask `Run this test?`. Press `y` to allow it. On a plain terminal, type `y` and press Enter. Enter alone, Ctrl-C and end of input decline. Pi AOT then uses official Pi for that configuration.
+`setup`, `rebuild` and package changes in a terminal ask permission to test new or changed extensions. They list the extensions, then ask `Run this test?`. Press `y` to allow it. On a plain terminal, type `y` and press Enter. Enter alone, Ctrl-C and end of input decline. Pi AOT then uses official Pi for that configuration.
 
 The question always uses your terminal, never redirected input. Without a terminal, Pi AOT doesn't run the test and tells you to run `pi-aot rebuild` in one.
 

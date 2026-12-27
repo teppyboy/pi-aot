@@ -527,6 +527,39 @@ fn reusable(g: &Guard, p: &Profile, c: &Candidate) -> Result<bool> {
         ) == c.keys)
 }
 
+/// Whether a new build would need an approval that this run cannot ask for. Building it on every
+/// launch only to throw it away would delay Pi each time.
+fn awaits_approval(
+    p: &Profile,
+    mode: Mode,
+    current: Option<&crate::model::Generation>,
+) -> Result<bool> {
+    if !matches!(mode, Mode::Launch | Mode::Mutation) || consent::asks(mode) {
+        return Ok(false);
+    }
+    // An update can restore the approved inputs, so an earlier refusal does not settle it.
+    if mode == Mode::Launch
+        && !matches!(
+            pending_state(p)?,
+            "none" | "invalid" | "present (inputs changed)"
+        )
+    {
+        return Ok(true);
+    }
+    let Some(snapshot) = current.map(|g| &g.candidate.snapshot) else {
+        return Ok(false);
+    };
+    // Builds without extensions are not tested, and the epoch alone keeps an approval valid.
+    Ok(snapshot
+        .entries
+        .iter()
+        .any(|entry| entry.enabled && entry.origin == "global")
+        && observe::check(p, snapshot)?
+            .changes
+            .iter()
+            .any(|change| !matches!(change, observe::Change::Epoch { .. })))
+}
+
 /// Whether the next launch starts the active build as it is.
 pub(crate) fn launches_current(g: &Guard, p: &Profile) -> Result<bool> {
     let Some(current) = store::current(p)? else {
@@ -565,6 +598,9 @@ fn reconcile_with(g: &Guard, p: &Profile, mode: Mode, adapter: &Path) -> Result<
             }
             return Ok(active(current.clone(), true));
         }
+    }
+    if awaits_approval(p, mode, current.as_ref())? {
+        return Ok(Decision::Pending);
     }
     crate::cli::step(
         "Inspect",
@@ -995,6 +1031,9 @@ print(json.dumps(reply))
             2,
             "runtime-only change must not rebuild"
         );
+        let waiting = calls();
+        assert_eq!(run(Mode::Launch), Decision::Pending);
+        assert_eq!(calls(), waiting, "a waiting build is not prepared again");
         fs::write(
             p.upstream
                 .package_root

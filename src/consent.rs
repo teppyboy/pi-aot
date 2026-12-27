@@ -35,7 +35,13 @@ fn expected_permit(p: &Profile, k: &Keys) -> Permit {
     }
 }
 
-/// Returns a stored matching approval, or prompts only for interactive setup/rebuild.
+/// Whether this run may ask: setup and rebuild, and package changes that report their progress.
+pub(crate) fn asks(mode: Mode) -> bool {
+    matches!(mode, Mode::Setup | Mode::Rebuild)
+        || (mode == Mode::Mutation && crate::cli::reporting())
+}
+
+/// Returns a stored matching approval, or prompts where [`asks`] allows it.
 pub fn authorize(p: &Profile, k: &Keys, mode: Mode) -> Result<Decision> {
     authorize_with(p, k, mode, |entries| {
         build::pause();
@@ -76,7 +82,7 @@ fn authorize_with(
             return Ok(Decision::Approved(stored));
         }
     }
-    if !matches!(mode, Mode::Setup | Mode::Rebuild) {
+    if !asks(mode) {
         return Ok(Decision::Pending);
     }
     let entries: Vec<String> = k.bundle_keys.keys().cloned().collect();

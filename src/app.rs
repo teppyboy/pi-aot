@@ -60,6 +60,10 @@ fn dispatch_launch(env: &Env, pi_args: &[OsString]) -> Result<Outcome> {
     };
     let generation = match reconcile::reconcile(&guard, &profile, Mode::Launch) {
         Ok(Decision::Active(generation)) => Some(*generation),
+        Ok(Decision::Pending) => {
+            eprintln!("pi-aot: a new build needs your approval; using official Pi until you run pi-aot rebuild");
+            None
+        }
         Ok(_) => None,
         Err(err) => {
             eprintln!("pi-aot: reconciliation failed; using official Pi: {err}");

@@ -688,7 +688,7 @@ class ProfilesContractTests(unittest.TestCase):
             )
             self.assertIn("official:", retargeted.stdout)
             self.assertNotIn("candidate:", retargeted.stdout)
-            self.assertTrue((state / "pending.json").is_file())
+            self.assertIn("run pi-aot rebuild", retargeted.stderr)
             self.assertEqual(consent.read_bytes(), consent_before, "stale consent rewritten")
             probe_after = (
                 len([e for e in h.official_events() if e["kind"] == "probe"]),

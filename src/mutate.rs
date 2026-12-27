@@ -1,8 +1,9 @@
 use std::ffi::{OsStr, OsString};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use crate::lock::{self, SyncFn};
-use crate::model::{Env, Mode, Outcome, Profile, Result, Route};
+use crate::model::{Command, Env, Mode, Outcome, Profile, Result, Route};
 
 pub fn mutate(p: &Profile, args: &[OsString], sync: SyncFn) -> Result<Outcome> {
     let reconcile = matches!(crate::route::classify_pi(args), Route::Official(Some(_)));
@@ -23,7 +24,15 @@ pub fn mutate(p: &Profile, args: &[OsString], sync: SyncFn) -> Result<Outcome> {
             return Ok(outcome);
         }
     };
-    match sync(&guard, &updated, Mode::Mutation) {
+    // Ask only someone who is watching. A hidden console could wait for an answer forever.
+    let watched = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let sync = || sync(&guard, &updated, Mode::Mutation);
+    let synced = if watched {
+        crate::cli::build(Command::Rebuild, sync)
+    } else {
+        sync()
+    };
+    match synced {
         Ok(_) => {
             if let Err(err) = guard.clear() {
                 warn_acceleration(&err);

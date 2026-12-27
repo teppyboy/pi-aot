@@ -833,9 +833,9 @@ class CacheContractTests(unittest.TestCase):
                 "\n// persistent attributed failure\n",
             )
             h.reset_logs()
-            proc = h.launch("--fixture-token")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "official-token")
+            proc = h.setup("y")
+            self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            self.assertEqual(h.token(), "official-token")
             self.assertEqual(len(h.prepare_events()), 2, "retry stops after one attempt")
             self.assertEqual(h.compile_count(), 0, "failed retry starts no compile")
 
@@ -1143,11 +1143,46 @@ class CacheContractTests(unittest.TestCase):
                 "\n// invalidates stored consent\n",
             )
             h.reset_logs()
-            proc = h.launch("--fixture-token")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "official-token")
-            self.assertTrue((h.state_root / "pending.json").is_file())
+            for _ in range(2):
+                proc = h.launch("--fixture-token")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "official-token")
+                self.assertIn("run pi-aot rebuild", proc.stderr)
+            self.assertEqual(h.events(), [], "a launch does not build what it cannot ask to test")
+
+    def test_package_change_asks(self):
+        with sandbox() as s:
+            h = Harness(s)
+            h.setup_ok()
+            sentinel = s.agent("a") / "extensions" / "global-sentinel.ts"
+            update = (h.launcher, "run", "--", "update", "--all")
+
+            # Without a terminal nothing can ask, so nothing is built.
+            h.append(sentinel, "\n// updated once\n")
+            h.reset_logs()
+            quiet = s.run([str(arg) for arg in update], agent="a", timeout=60)
+            self.assertNotIn("Run this test?", quiet.stdout + quiet.stderr)
+            self.assertEqual(h.events(), [])
+            self.assertEqual(h.token(), "official-token")
+
+            declined = h.terminal(*update, answer="n")
+            self.assertEqual(declined.returncode, quiet.returncode)
+            self.assert_declined(declined.stdout)
             self.assertEqual(h.compile_count(), 1)
+            h.reset_logs()
+            self.assertEqual(h.token(), "official-token")
+            self.assertEqual(h.events(), [])
+
+            approved = h.terminal(*update, answer="y")
+            self.assertEqual(approved.returncode, quiet.returncode)
+            self.assertIn("Run this test?", approved.stdout)
+            self.assert_build(approved.stdout, "Build active", 3)
+            self.assertTrue(h.token().startswith("candidate:"))
+
+            # The approval still holds when an update changes nothing.
+            again = h.terminal(*update, answer="n")
+            self.assertNotIn("Run this test?", again.stdout)
+            self.assertTrue(h.token().startswith("candidate:"))
 
     def test_rollback_after_removal(self):
         with sandbox() as s:

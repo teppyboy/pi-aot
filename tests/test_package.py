@@ -35,7 +35,7 @@ RUNTIMES = {
     "windows-x64": ("win32", "x64"),
     "windows-arm64": ("win32", "arm64"),
 }
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 
 def _executable_bytes(target):

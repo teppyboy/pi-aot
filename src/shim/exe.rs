@@ -152,6 +152,10 @@ pub(super) fn handover(
         Some(record) if record.manager.is_file() => {
             let mut command = Command::new(record.manager);
             command.args(["run", "--"]).args(args);
+            // Shells such as Git Bash set HOME, which would select another state directory.
+            if let Some(root) = program.parent().and_then(Path::parent) {
+                command.env("PI_AOT_HOME", root);
+            }
             Ok(command)
         }
         Some(record) => Err(format!(
@@ -230,6 +234,11 @@ mod tests {
         let passed: Vec<_> = command.get_args().collect();
         assert_eq!(passed[..2], ["run", "--"]);
         assert_eq!(passed[2..], args);
+        let root = (
+            std::ffi::OsStr::new("PI_AOT_HOME"),
+            bin.parent().map(Path::as_os_str),
+        );
+        assert!(command.get_envs().any(|env| env == root));
         fs::remove_file(&manager).unwrap();
         let error = handover(&bin.join(NAME), &args).unwrap().unwrap_err();
         assert!(error.contains("is missing"), "{error}");

@@ -113,6 +113,13 @@ def verify_shim_path(manager, official, env, run, uninstall=None):
                     raise RuntimeError(f'shim install did not report the PATH change: {output}')
                 if not finds_shim() or new_terminal('pi --version')[-1:] != [version]:
                     raise RuntimeError('a new terminal does not run the shim')
+                if windows:
+                    # Git Bash sets HOME, and a real user has no PI_AOT_HOME.
+                    fresh = {k: v for k, v in terminal('')[1].items() if k != 'PI_AOT_HOME'}
+                    bash = Path(os.environ['ProgramFiles'], 'Git/bin/bash.exe')
+                    found = run(bash, '-c', 'type -p pi; pi --version', env=fresh).splitlines()
+                    if not found[0].endswith('/state/bin/pi') or found[-1] != version:
+                        raise RuntimeError(f'Git Bash does not run the shim: {found}')
 
             def restored(original):
                 if read() != original or record.exists() or shim.exists() or shim.is_symlink():

@@ -20,18 +20,24 @@ struct StoredProfile {
 }
 
 pub fn state_root() -> Result<PathBuf> {
-    resolve_state_root(nonempty_env, cfg!(windows))
+    resolve_state_root(nonempty_env, cfg!(windows), Path::is_dir)
 }
 
-fn resolve_state_root(get: impl Fn(&str) -> Option<PathBuf>, windows: bool) -> Result<PathBuf> {
+fn resolve_state_root(
+    get: impl Fn(&str) -> Option<PathBuf>,
+    windows: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
     if let Some(home) = get("PI_AOT_HOME") {
         return Ok(home);
     }
     if let Some(xdg) = get("XDG_DATA_HOME") {
         return Ok(xdg.join("pi-aot"));
     }
-    if let Some(home) = get("HOME") {
-        return Ok(home.join(".local").join("share").join("pi-aot"));
+    let unix = get("HOME").map(|home| home.join(".local").join("share").join("pi-aot"));
+    // Git Bash sets HOME and other Windows shells do not, yet all must find the same state.
+    if let Some(root) = unix.as_ref().filter(|root| !windows || exists(root)) {
+        return Ok(root.clone());
     }
     if windows {
         if let Some(local) = get("LOCALAPPDATA") {
@@ -40,6 +46,9 @@ fn resolve_state_root(get: impl Fn(&str) -> Option<PathBuf>, windows: bool) -> R
         if let Some(profile) = get("USERPROFILE") {
             return Ok(profile.join("AppData/Local/pi-aot"));
         }
+    }
+    if let Some(root) = unix {
+        return Ok(root);
     }
     Err(Error::new(
         "registry",
@@ -288,13 +297,31 @@ mod tests {
             vars.insert(name, value);
             let get = |key: &str| vars.get(key).map(std::path::PathBuf::from);
             assert_eq!(
-                super::resolve_state_root(get, true).unwrap(),
+                super::resolve_state_root(get, true, |_| true).unwrap(),
                 std::path::Path::new(expected)
             );
             if matches!(name, "USERPROFILE" | "LOCALAPPDATA") {
-                assert!(super::resolve_state_root(get, false).is_err());
+                assert!(super::resolve_state_root(get, false, |_| true).is_err());
             }
         }
+    }
+
+    #[test]
+    fn home_moves_windows_state_only_where_it_already_is() {
+        let get = |key: &str| match key {
+            "HOME" => Some(PathBuf::from("home")),
+            "LOCALAPPDATA" => Some("local".into()),
+            _ => None,
+        };
+        let root = |windows, exists| super::resolve_state_root(get, windows, |_| exists).unwrap();
+        assert_eq!(root(true, false), Path::new("local/pi-aot"));
+        assert_eq!(root(true, true), Path::new("home/.local/share/pi-aot"));
+        assert_eq!(root(false, false), Path::new("home/.local/share/pi-aot"));
+        let only_home = |key: &str| get(key).filter(|_| key == "HOME");
+        assert_eq!(
+            super::resolve_state_root(only_home, true, |_| false).unwrap(),
+            Path::new("home/.local/share/pi-aot")
+        );
     }
 
     use super::{profiles, register, remove, state_root};

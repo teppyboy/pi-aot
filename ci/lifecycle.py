@@ -87,7 +87,7 @@ def verify_shim_path(manager, official, env, run, uninstall=None):
     require_disposable(env)
     windows = sys.platform == 'win32'
     state = Path(env['PI_AOT_HOME'])
-    shim = state / 'bin' / ('pi.cmd' if windows else 'pi')
+    shim = state / 'bin' / ('pi.exe' if windows else 'pi')
     record = state / 'shim-path.json'
     if windows:
         settings = [_registry(env)]

@@ -9,6 +9,10 @@ fn main() -> ExitCode {
     let mut raw = std::env::args_os();
     let argv0 = raw.next().unwrap_or_else(|| OsString::from("pi-aot"));
     let args: Vec<OsString> = raw.collect();
+    #[cfg(windows)]
+    if let Some(code) = pi_aot::shim::hand_over(&args) {
+        std::process::exit(code);
+    }
     // The shim path: Pi's arguments never reach clap, and nothing here initialises a terminal.
     if args.first().is_some_and(|arg| arg == "run") && args.get(1).is_none_or(|arg| arg == "--") {
         let pi_args = args.get(2..).unwrap_or_default();

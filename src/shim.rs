@@ -2,6 +2,8 @@
 //!
 //! PATH ownership is recorded separately from shim file ownership.
 
+#[cfg(any(windows, test))]
+mod exe;
 #[cfg(unix)]
 mod unix;
 #[cfg(any(windows, test))]
@@ -234,6 +236,7 @@ fn replace_owned(root: &Path, target: Option<&Path>) -> Result<()> {
 }
 
 pub const MARKER: &str = "pi-aot shim";
+/// The script shim. Windows only uses it to recognize the one that `pi.exe` replaced.
 fn shim_body() -> Result<String> {
     let exe = manager()?;
     let path = exe
@@ -295,6 +298,9 @@ pub(crate) fn remove_locked(root: &Path, user: &UserPath) -> Result<Uninstalled>
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(io_error(path, e)),
     };
+    #[cfg(windows)]
+    let before = exe::installed(&bin, &manager()?, shim_body()?.as_bytes()) || exists(&file)?;
+    #[cfg(not(windows))]
     let before = exists(&file)?;
     if owned_link(&file).is_some() {
         fs::remove_file(&file).map_err(|e| io_error(&file, e))?;
@@ -316,7 +322,7 @@ pub(crate) fn remove_locked(root: &Path, user: &UserPath) -> Result<Uninstalled>
 fn shim_file(dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        dir.join("pi.cmd")
+        dir.join(exe::NAME)
     }
     #[cfg(not(windows))]
     {
@@ -324,6 +330,42 @@ fn shim_file(dir: &Path) -> PathBuf {
     }
 }
 
+/// Run the manager if this program was started as the `pi.exe` shim. Returns its exit code.
+#[cfg(windows)]
+pub fn hand_over(args: &[std::ffi::OsString]) -> Option<i32> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    /// Pi gets Ctrl-C and Ctrl-Break itself. Wait for it, so that the shell does not return early.
+    extern "system" fn wait_for_pi(event: u32) -> i32 {
+        i32::from(event <= 1)
+    }
+    let program = manager().ok()?;
+    let status = exe::handover(&program, args)?.and_then(|mut command| {
+        // Unlike ignoring the event, a handler is not inherited by Pi.
+        unsafe { SetConsoleCtrlHandler(Some(wait_for_pi), 1) };
+        let status = command.status();
+        status.map_err(|e| format!("cannot start {}: {e}", command.get_program().display()))
+    });
+    Some(match status {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(cause) => {
+            eprintln!("pi-aot: {}", crate::cli::escape(&cause));
+            1
+        }
+    })
+}
+
+#[cfg(windows)]
+fn deploy_shim(bin: &Path, _file: &Path) -> Result<()> {
+    exe::deploy(bin, &manager()?, shim_body()?.as_bytes())
+}
+
+#[cfg(windows)]
+fn remove_shim(file: &Path) -> Result<()> {
+    let bin = file.parent().unwrap_or(Path::new("."));
+    exe::remove(bin, &manager()?, shim_body()?.as_bytes())
+}
+
+#[cfg(not(windows))]
 fn deploy_shim(bin: &Path, file: &Path) -> Result<()> {
     if let Ok(meta) = fs::symlink_metadata(file) {
         if meta.file_type().is_symlink() || !meta.is_file() {
@@ -365,6 +407,7 @@ fn deploy_shim(bin: &Path, file: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn remove_shim(file: &Path) -> Result<()> {
     match fs::symlink_metadata(file) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -488,12 +531,16 @@ mod tests {
 
         install(&root, &user).unwrap();
         let shim = shim_file(&root.join("bin"));
-        let body = fs::read_to_string(&shim).unwrap();
-        assert!(body.contains(MARKER));
-        assert!(
-            body.contains(std::env::current_exe().unwrap().to_str().unwrap()),
-            "shim must bypass npm and PATH"
-        );
+        #[cfg(unix)]
+        {
+            let body = fs::read_to_string(&shim).unwrap();
+            assert!(body.contains(MARKER));
+            assert!(
+                body.contains(std::env::current_exe().unwrap().to_str().unwrap()),
+                "shim must bypass npm and PATH"
+            );
+        }
+        assert!(shim.is_file());
         let enabled = read(&profile);
         assert_eq!(enabled, original);
 

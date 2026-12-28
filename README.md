@@ -39,7 +39,7 @@ Save the ZIP for your platform and its `.sha256` file in the same directory, `DI
 
 ## Experimental targets
 
-Every v0.1.7 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
+Every v0.1.8 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
 
 The [Unix installer](install/install.sh) requires Python 3.11 or newer. For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
@@ -77,7 +77,7 @@ For a local install, add `PREFIX/bin` to PATH. Run `pi-aot setup --upstream <pat
 
 Use `pi-aot run -- <args>` to try the build without changing what `pi` runs. To make it the default, run `pi-aot shim install`, then open a new terminal.
 
-The command puts the shim directory first on your PATH. On Linux and macOS it adds a marked block to your shell startup file. If that file is a link, it edits the file behind it. On Windows it changes your user PATH. If it can't edit PATH safely, it prints the step to do yourself. If another `pi` would still run first, it names that file. Running it again changes nothing. On Linux x64, the shim starts the validated build directly if nothing has changed.
+The command puts the shim directory first on your PATH. On Linux and macOS it adds a marked block to your shell startup file. If that file is a link, it edits the file behind it. On Windows it changes your user PATH, and the shim is a small `pi.exe` that works in Command Prompt, PowerShell and Git Bash. If you installed the shim before v0.1.8, run `pi-aot shim install` again to replace `pi.cmd`. If it can't edit PATH safely, it prints the step to do yourself. If another `pi` would still run first, it names that file. Running it again changes nothing. On Linux x64, the shim starts the validated build directly if nothing has changed.
 
 If you switch agent directories with `--agent-dir` or `PI_CODING_AGENT_DIR`, run setup once per directory. Until then, those profiles use official Pi.
 
@@ -93,7 +93,7 @@ Review the log before sharing it. It can include local paths and extension detai
 
 ## Benchmarks
 
-These results come from an earlier build and were not repeated for v0.1.7. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
+These results come from an earlier build and were not repeated for v0.1.8. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
 
 | Runtime | Round 1 | Round 2 |
 | --- | ---: | ---: |

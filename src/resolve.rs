@@ -264,8 +264,14 @@ fn launcher_install(path: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let root = bin.parent()?.join("install");
-    let cmd = managed_cmd(&root)?;
-    Some((root, cmd))
+    let launcher = managed_cmd(&root).or_else(|| {
+        // On Unix the public pi symlink can point to bin/pi beside install/.
+        if !cfg!(any(unix, test)) || !path.ends_with("pi") {
+            return None;
+        }
+        recorded_launcher(&root, path)
+    })?;
+    Some((root, launcher))
 }
 
 // The Windows installer puts its launchers beside install/, not inside it.
@@ -278,6 +284,10 @@ fn managed_cmd(root: &Path) -> Option<PathBuf> {
     if !cmd.is_file() || !bin.join("pi-launcher.js").is_file() {
         return None;
     }
+    recorded_launcher(root, &cmd)
+}
+
+fn recorded_launcher(root: &Path, launcher: &Path) -> Option<PathBuf> {
     let bytes = fs::read(root.join("managed-install.json")).ok()?;
     let marker: serde_json::Value =
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).ok()?;
@@ -291,7 +301,7 @@ fn managed_cmd(root: &Path) -> Option<PathBuf> {
     let recorded = Path::new(entry["path"].as_str()?);
     if entry["type"] != "script"
         || !recorded.is_absolute()
-        || fs::canonicalize(recorded).ok()? != fs::canonicalize(&cmd).ok()?
+        || fs::canonicalize(recorded).ok()? != fs::canonicalize(launcher).ok()?
     {
         return None;
     }
@@ -893,6 +903,52 @@ mod tests {
             agent_override: None,
             state_root: state_root.to_path_buf(),
         }
+    }
+
+    #[test]
+    fn unix_managed_launcher_selects_setup_profile() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path();
+        let agent = home.join(".pi/agent");
+        let root = agent.join("install");
+        let launcher = agent.join("bin/pi");
+        managed(&root, "1.12.0");
+        fs::remove_file(root.join("bin/pi")).unwrap();
+        write(&launcher, b"#!/bin/sh\nexec node launcher.js\n");
+        #[cfg(unix)]
+        let bin = {
+            let bin = home.join(".local/bin");
+            fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(&launcher, bin.join("pi")).unwrap();
+            bin
+        };
+        #[cfg(not(unix))]
+        let bin = agent.join("bin");
+        let env = env(home, &home.join("state"), &[&bin]);
+        let marker = root.join("managed-install.json");
+        let record = |path: &Path| {
+            write(
+                &marker,
+                serde_json::json!({"kind":"pi-managed-install","schemaVersion":1,
+                "layout":"releases-v1","entrypoint":{"type":"script","path":path}})
+                .to_string()
+                .as_bytes(),
+            );
+        };
+        let other = home.join("other/pi");
+        write(&other, b"#!/bin/sh\n");
+        record(&other);
+        assert!(resolve(&env, None).unwrap().package_root.is_none());
+        record(&bin.join("pi"));
+        let setup = resolve(&env, Some(&root)).unwrap();
+        let status = resolve(&env, None).unwrap();
+        assert_eq!(status.install_root, setup.install_root);
+        assert_eq!(status.package_root, setup.package_root);
+        assert_eq!(status.version, "1.12.0");
+        assert_eq!(
+            crate::profile::select(&env, &status, &[]).unwrap().id,
+            crate::profile::select(&env, &setup, &[]).unwrap().id
+        );
     }
 
     #[test]

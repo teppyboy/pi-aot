@@ -39,7 +39,7 @@ Save the ZIP for your platform and its `.sha256` file in the same directory, `DI
 
 ## Experimental targets
 
-Every v0.1.8 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
+Every v0.1.9 build is experimental. All six passed the setup, extension, update, rollback and uninstall tests in CI, but none has had the full benchmark. Linux x64 starts the compiled build directly. The other platforms start it through the Rust manager.
 
 The [Unix installer](install/install.sh) requires Python 3.11 or newer. For manual installation, copy the SHA-256 for your ZIP from the release notes and use it in place of `HEX`.
 
@@ -93,7 +93,7 @@ Review the log before sharing it. It can include local paths and extension detai
 
 ## Benchmarks
 
-These results come from an earlier build and were not repeated for v0.1.8. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
+These results come from an earlier build and were not repeated for v0.1.9. We timed how long Pi took to answer the first RPC `get_state` request on Linux x64 with 25 global extensions. The medians include startup checks but exclude build time.
 
 | Runtime | Round 1 | Round 2 |
 | --- | ---: | ---: |

@@ -4,32 +4,32 @@
     "linux-x64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "b4251e86ca92bde293f25b9bfc1dcd2d1e0b85b5e35fc36cd29bb77d44855b9f"
+      "sha256": "d7386d2dd320f5fde03a7852eb93b366197a3d167788dffcb4a344b7e0426bee"
     },
     "linux-arm64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "91cf4d7aeffeb833a8cbddbb1df5ecfd0d3933c0558dded786e0542255246865"
+      "sha256": "2cb8fca6027d82ba309d16f415dec25ed48ad867fd43b6b6b75ce6bc28d5b8ea"
     },
     "darwin-x64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "540ef0c2a6139e775d88173bda7d542d81f45a67b7614b4e9328cdc0a40f9599"
+      "sha256": "518fe06893712f5e9e57b239d9892eb06790d3d9a1f5cf3d6baf9533868d7e93"
     },
     "darwin-arm64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "9bc4f3ecebecea840b1cf0f4a67d9accd34722378a5136aa8036c0458cf84e44"
+      "sha256": "9575ee722a7d607b8af381711adaa655bd82cd91c170acf704f3297ec80ed74e"
     },
     "windows-x64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "0a588f74ebd8c486c20307b5e53dc92b439eb82ab06a25d95b4ee50bc0f0d6f6"
+      "sha256": "9357ca85bcc200911c98f23e595a383fa42e5c7a40ae6f9221adebefe35428e5"
     },
     "windows-arm64": {
       "qualified": false,
       "experimental": true,
-      "sha256": "c7cd71751f189b4385594e7c94599945f70c593de1657cf118d48413925a6bff"
+      "sha256": "681957c6c521d8fefafbcf3d4f2477fa7373e4c39e778cbae27bf93b07ba85dc"
     }
   }
 }
